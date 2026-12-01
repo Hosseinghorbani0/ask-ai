@@ -12,6 +12,7 @@ from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
 from ..exceptions import APIKeyError, MediaTypeNotSupportedError, ProviderError, map_provider_exception
+from ..model_defaults import DEFAULT_GROQ_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
     call_with_schema_fallback,
@@ -58,7 +59,7 @@ class GroqProvider(BaseProvider):
         return "GROQ_API_KEY"
 
     def _get_default_model(self):
-        return "llama-3.3-70b-versatile"
+        return DEFAULT_GROQ_MODEL
 
     def _get_media_tools(self):
         # Groq doesn't support media generation, disable tools
