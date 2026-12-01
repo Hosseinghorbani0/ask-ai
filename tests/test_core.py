@@ -13,6 +13,7 @@ from ask_ai.exceptions import (
     AskAIParsingError,
     ProviderAuthError,
     ProviderConnectionError,
+    ProviderError,
     ProviderInvalidRequestError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -47,6 +48,16 @@ def test_provider_instantiation():
     assert ai.model == "gpt-4o"  # Default model check
 
 
+def test_provider_default_model_migrations():
+    from ask_ai.providers.anthropic_provider import AnthropicProvider
+    from ask_ai.providers.google_provider import GoogleProvider
+    from ask_ai.providers.groq_provider import GroqProvider
+
+    assert AnthropicProvider._get_default_model(object.__new__(AnthropicProvider)) == "claude-sonnet-5-5"
+    assert GoogleProvider._get_default_model(object.__new__(GoogleProvider)) == "gemini-3.8-flash"
+    assert GroqProvider._get_default_model(object.__new__(GroqProvider)) == "openai/gpt-oss-120b"
+
+
 def test_azure_instantiation():
     az = Azure(
         api_key="fake",
@@ -72,7 +83,7 @@ def test_all_package_modules_and_providers_import():
 
 
 def test_release_version_and_requirements_are_aligned():
-    assert ask_ai.__version__ == "0.6.1"
+    assert ask_ai.__version__ == "0.7.0"
     pyproject = open("pyproject.toml", encoding="utf-8").read()
     assert f'version = "{ask_ai.__version__}"' in pyproject
     requirements = open("ask_ai/requirements.txt", encoding="utf-8").read()
@@ -811,6 +822,268 @@ def test_nonretryable_event_fallback_emits_error_without_advancing():
     async_events = asyncio.run(collect())
     assert isinstance(async_events[0], Error)
     assert calls == ["sync-invalid", "async-invalid"]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "ask",
+        "ask_async",
+        "ask_stream",
+        "ask_stream_async",
+        "ask_stream_events",
+        "ask_stream_events_async",
+    ],
+)
+def test_fallback_shares_total_timeout_across_all_api_paths(monkeypatch, operation):
+    from ask_ai.events import Error, TextDelta
+
+    now = [10.0]
+    monkeypatch.setattr("ask_ai.base.time.monotonic", lambda: now[0])
+
+    class FallbackOwner(BaseProvider):
+        def _get_api_key_env_var(self):
+            return "TEST_API_KEY"
+
+        def _get_default_model(self):
+            return "test"
+
+        def _send_request(self, messages, config, output_type=None):
+            raise AssertionError("fallback owner must not send requests")
+
+    class TimedProvider:
+        def __init__(self, fail):
+            self.fail = fail
+            self.timeouts = []
+
+        def _start(self, kwargs):
+            self.timeouts.append(kwargs["total_timeout"])
+            now[0] += 0.4
+            if self.fail:
+                raise ProviderTimeoutError("fixture timeout")
+
+        def ask(self, query, **kwargs):
+            self._start(kwargs)
+            return ask_ai.Response("ok")
+
+        async def ask_async(self, query, **kwargs):
+            self._start(kwargs)
+            return ask_ai.Response("ok")
+
+        def ask_stream(self, query, **kwargs):
+            self._start(kwargs)
+            yield "ok"
+
+        async def ask_stream_async(self, query, **kwargs):
+            self._start(kwargs)
+            yield "ok"
+
+        def ask_stream_events(self, query, **kwargs):
+            from ask_ai.events import Completed
+
+            if self.fail:
+                self.timeouts.append(kwargs["total_timeout"])
+                now[0] += 0.4
+                yield Error(ProviderTimeoutError("fixture timeout"), emitted_chunks=0)
+            else:
+                self._start(kwargs)
+                yield TextDelta(text="ok", index=0)
+                yield Completed(response=ask_ai.Response("ok"))
+
+        async def ask_stream_events_async(self, query, **kwargs):
+            from ask_ai.events import Completed
+
+            if self.fail:
+                self.timeouts.append(kwargs["total_timeout"])
+                now[0] += 0.4
+                yield Error(ProviderTimeoutError("fixture timeout"), emitted_chunks=0)
+            else:
+                self._start(kwargs)
+                yield TextDelta(text="ok", index=0)
+                yield Completed(response=ask_ai.Response("ok"))
+
+    first = TimedProvider(fail=True)
+    second = TimedProvider(fail=False)
+    owner = FallbackOwner(api_key="test")
+    methods = {
+        "ask": lambda: owner.ask(
+            "hello", providers=[first, second], retry=0, total_timeout=1
+        ),
+        "ask_async": lambda: asyncio.run(
+            owner.ask_async("hello", providers=[first, second], retry=0, total_timeout=1)
+        ),
+        "ask_stream": lambda: list(
+            owner.ask_stream("hello", providers=[first, second], retry=0, total_timeout=1)
+        ),
+        "ask_stream_async": lambda: asyncio.run(
+            collect_async(
+                owner.ask_stream_async(
+                    "hello", providers=[first, second], retry=0, total_timeout=1
+                )
+            )
+        ),
+        "ask_stream_events": lambda: list(
+            owner.ask_stream_events(
+                "hello", providers=[first, second], retry=0, total_timeout=1
+            )
+        ),
+        "ask_stream_events_async": lambda: asyncio.run(
+            collect_async(
+                owner.ask_stream_events_async(
+                    "hello", providers=[first, second], retry=0, total_timeout=1
+                )
+            )
+        ),
+    }
+
+    def collect_async(stream):
+        async def collect():
+            return [item async for item in stream]
+
+        return collect()
+
+    methods[operation]()
+    assert first.timeouts == [1]
+    assert second.timeouts == [pytest.approx(0.6)]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "ask",
+        "ask_async",
+        "ask_stream",
+        "ask_stream_async",
+        "ask_stream_events",
+        "ask_stream_events_async",
+    ],
+)
+@pytest.mark.parametrize(
+    ("max_attempts", "expected_calls"),
+    [(None, [3, 1]), (2, [1, 1])],
+)
+def test_fallback_retry_budget_caps_total_provider_calls(
+    monkeypatch, operation, max_attempts, expected_calls
+):
+    from ask_ai.events import Error
+
+    class FallbackOwner(BaseProvider):
+        def _get_api_key_env_var(self):
+            return "TEST_API_KEY"
+
+        def _get_default_model(self):
+            return "test"
+
+        def _send_request(self, messages, config, output_type=None):
+            raise AssertionError("fallback owner must not send requests")
+
+    class CountingProvider(BaseProvider):
+        def __init__(self):
+            super().__init__(api_key="test")
+            self.calls = 0
+
+        def _get_api_key_env_var(self):
+            return "TEST_API_KEY"
+
+        def _get_default_model(self):
+            return "test"
+
+        def _send_request(self, messages, config, output_type=None):
+            self.calls += 1
+            raise ProviderRateLimitError("fixture rate limit")
+
+        def _send_request_stream(self, messages, config):
+            self.calls += 1
+            raise ProviderRateLimitError("fixture rate limit")
+            yield
+
+    first, second = CountingProvider(), CountingProvider()
+    owner = FallbackOwner(api_key="test")
+    monkeypatch.setattr("ask_ai.base.time.sleep", lambda _delay: None)
+
+    async def no_sleep(_delay):
+        return None
+
+    monkeypatch.setattr("ask_ai.base.asyncio.sleep", no_sleep)
+    kwargs = {"providers": [first, second], "retry": 2}
+    if max_attempts is not None:
+        kwargs["max_attempts"] = max_attempts
+    methods = {
+        "ask": lambda: owner.ask("hello", **kwargs),
+        "ask_async": lambda: asyncio.run(owner.ask_async("hello", **kwargs)),
+        "ask_stream": lambda: list(owner.ask_stream("hello", **kwargs)),
+        "ask_stream_async": lambda: asyncio.run(
+            collect_async(owner.ask_stream_async("hello", **kwargs))
+        ),
+        "ask_stream_events": lambda: list(owner.ask_stream_events("hello", **kwargs)),
+        "ask_stream_events_async": lambda: asyncio.run(
+            collect_async(owner.ask_stream_events_async("hello", **kwargs))
+        ),
+    }
+
+    def collect_async(stream):
+        async def collect():
+            return [item async for item in stream]
+
+        return collect()
+
+    if operation in ("ask", "ask_async", "ask_stream", "ask_stream_async"):
+        with pytest.raises(ProviderError):
+            methods[operation]()
+    else:
+        events = methods[operation]()
+        assert any(isinstance(event, Error) for event in events)
+    assert [first.calls, second.calls] == expected_calls
+
+
+@pytest.mark.parametrize("operation", ["ask", "ask_async"])
+def test_fallback_deadline_stops_before_later_provider(monkeypatch, operation):
+    now = [1.0]
+    monkeypatch.setattr("ask_ai.base.time.monotonic", lambda: now[0])
+
+    class FallbackOwner(BaseProvider):
+        def _get_api_key_env_var(self):
+            return "TEST_API_KEY"
+
+        def _get_default_model(self):
+            return "test"
+
+        def _send_request(self, messages, config, output_type=None):
+            raise AssertionError("fallback owner must not send requests")
+
+    class LateProvider:
+        def __init__(self, elapsed=0):
+            self.elapsed = elapsed
+            self.calls = 0
+
+        def ask(self, query, **kwargs):
+            self.calls += 1
+            now[0] += self.elapsed
+            return ask_ai.Response("late")
+
+        async def ask_async(self, query, **kwargs):
+            self.calls += 1
+            now[0] += self.elapsed
+            return ask_ai.Response("late")
+
+    first = LateProvider(elapsed=1.1)
+    second = LateProvider()
+    owner = FallbackOwner(api_key="test")
+    if operation == "ask":
+        with pytest.raises(ProviderTimeoutError, match="deadline"):
+            owner.ask(
+                "hello", providers=[first, second], retry=0, total_timeout=1
+            )
+    else:
+        async def call_async():
+            return await owner.ask_async(
+                "hello", providers=[first, second], retry=0, total_timeout=1
+            )
+
+        with pytest.raises(ProviderTimeoutError, match="deadline"):
+            asyncio.run(call_async())
+    assert first.calls == 1
+    assert second.calls == 0
 
 
 def test_total_timeout_bounds_sync_retries_and_attempt_timeout(monkeypatch):

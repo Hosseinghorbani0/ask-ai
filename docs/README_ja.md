@@ -69,9 +69,9 @@ python -m pip install "askai-python[all]"
 | プロバイダー | Import | extra | 環境変数 | 既定モデル |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment の指定が必要 |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | OpenAI 互換 | `OpenAICompatibleProvider` | `openai` | なし（任意） | 作成時に必須 |
@@ -113,7 +113,7 @@ print(response.text)
 | `frequency_penalty`、`presence_penalty`、`stop` | プロバイダーが対応する生成制御 |
 | `system_message`（別名: `system`、`prompt`） | システム指示 |
 | `timeout` | 個別のプロバイダー呼び出しの上限（クライアントの既定値は30秒） |
-| `total_timeout` | リトライを含む処理全体の期限 |
+| `total_timeout` | リトライとフォールバックで共有する絶対期限。sync ではベストエフォートで、ブロッキング呼び出しを中断できません |
 | `retry` | 追加リトライ回数。既定値2（最大3回の試行） |
 | `json=True` | JSON形式を要求し、`response.json` で解析 |
 | `response_model`、`validation_retries` | 対応する構造化モデルを解析・検証 |
@@ -125,7 +125,7 @@ print(response.text)
 
 ## リトライ、フォールバック、ルーティング
 
-一時的な再試行可能エラーでは、既定で2回リトライします（最大3試行）。無効なリクエストや認証エラーは再試行されません。`Retry-After` は最大30秒で適用されます。`timeout` は個々の呼び出し、`total_timeout` は全体の処理を制限します。
+一時的な再試行可能エラーでは、既定で2回リトライします（最大3試行）。無効なリクエストや認証エラーは再試行されません。`Retry-After` は最大30秒で適用されます。`timeout` は個々の呼び出しを制限し、`total_timeout` はリトライとフォールバックで共有する絶対期限です。async 呼び出しはキャンセルで制限されます。sync 呼び出しではブロッキング中断ができないためベストエフォートであり、制御が戻った時点で期限を確認します。
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-フォールバックは再試行可能なプロバイダーエラーの場合のみ次へ進みます。`Router` はポリシーに基づく選択と全体の `max_attempts` 上限を提供します。リトライやフォールバックは追加料金を発生させることがあります。チャンクを返した後のストリームは再試行されません。
+フォールバックは再試行可能なプロバイダーエラーの場合のみ次へ進みます。`providers` を指定した場合、既定の総呼び出し予算は `len(providers) + retry` です。`max_attempts` はこの上限を減らすもので、`providers`/`fallback` と併用する場合のみ有効です。`Router` はポリシーに基づく選択と全体の `max_attempts` 上限を提供します。リトライやフォールバックは追加料金を発生させることがあります。チャンクを返した後のストリームは再試行されません。
 
 ## 構造化出力
 

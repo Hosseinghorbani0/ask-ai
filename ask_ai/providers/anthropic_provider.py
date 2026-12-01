@@ -11,6 +11,7 @@ from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
 from ..exceptions import APIKeyError, MediaTypeNotSupportedError, ProviderError, map_provider_exception
+from ..model_defaults import DEFAULT_ANTHROPIC_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
     call_with_schema_fallback,
@@ -61,7 +62,7 @@ class AnthropicProvider(BaseProvider):
         return "ANTHROPIC_API_KEY"
 
     def _get_default_model(self):
-        return "claude-sonnet-4-20250514"
+        return DEFAULT_ANTHROPIC_MODEL
 
     # ─── Helpers ───────────────────────────────────────────
 

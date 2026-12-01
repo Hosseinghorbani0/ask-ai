@@ -69,9 +69,9 @@ python -m pip install "askai-python[all]"
 | Провайдер | Импорт | Extra | Переменная окружения | Модель по умолчанию |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment обязателен |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | Совместимый с OpenAI | `OpenAICompatibleProvider` | `openai` | Нет (необязательно) | Обязателен при создании |
@@ -113,7 +113,7 @@ print(response.text)
 | `frequency_penalty`, `presence_penalty`, `stop` | Настройки, поддерживаемые провайдером |
 | `system_message` (псевдонимы `system`, `prompt`) | Системная инструкция |
 | `timeout` | Тайм-аут отдельного вызова (по умолчанию у клиентов 30 секунд) |
-| `total_timeout` | Общий срок операции, включая повторы |
+| `total_timeout` | Общий абсолютный срок для повторов и резервных провайдеров; в sync — best-effort без прерывания блокирующего вызова |
 | `retry` | Число дополнительных повторов; по умолчанию 2 (до 3 попыток) |
 | `json=True` | Запрос JSON и разбор через `response.json` |
 | `response_model`, `validation_retries` | Разбор и проверка поддерживаемой модели |
@@ -125,7 +125,7 @@ print(response.text)
 
 ## Повторы, резервные провайдеры и маршрутизация
 
-Для повторяемых временных ошибок выполняются два повтора по умолчанию (до трёх попыток). Ошибки неверного запроса и аутентификации не повторяются. `Retry-After` учитывается с ограничением в 30 секунд. `timeout` ограничивает отдельный вызов, `total_timeout` — всю операцию.
+Для повторяемых временных ошибок выполняются два повтора по умолчанию (до трёх попыток). Ошибки неверного запроса и аутентификации не повторяются. `Retry-After` учитывается с ограничением в 30 секунд. `timeout` ограничивает отдельный вызов, а `total_timeout` — общий абсолютный срок для повторов и резервных провайдеров. Async-вызовы ограничены отменой; sync-вызовы работают по best-effort и не могут прервать блокирующий вызов провайдера, поэтому истечение срока проверяется после возврата управления.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-Переключение на следующий провайдер происходит только при повторяемой ошибке. `Router` выбирает провайдер по политикам и ограничивает общее число попыток параметром `max_attempts`. Повторы могут привести к дополнительной оплате. После выдачи частей потока повтор не выполняется.
+Переключение на следующий провайдер происходит только при повторяемой ошибке. При `providers` общий бюджет вызовов по умолчанию равен `len(providers) + retry`; `max_attempts` может уменьшить этот предел и допустим только с `providers`/`fallback`. `Router` выбирает провайдер по политикам и ограничивает общее число попыток параметром `max_attempts`. Повторы могут привести к дополнительной оплате. После выдачи частей потока повтор не выполняется.
 
 ## Структурированный вывод
 
