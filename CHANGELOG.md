@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 - 2026-12-01
+
+### Changed
+
+- Share one absolute `total_timeout` deadline across retries and fallback providers in sync, async, and streaming APIs. Sync operations remain best-effort because blocking provider calls cannot be interrupted.
+- Bound fallback calls with a shared default budget of `len(providers) + retry`; add `max_attempts` to lower the total cap when using `providers` or `fallback`.
+- Update the default Anthropic, Google, and Groq models; centralize provider model defaults. Keep the OpenAI `gpt-4o` default unchanged pending a separate compatibility decision.
+- Synchronize retry, fallback, timeout, and model documentation across the English README, PyPI README, and existing translations.
+
 ## 0.6.1 - 2026-11-09
 
 - Redact provider exception messages from fallback logs, aggregate errors, and failure observability events while preserving the original exception as the aggregate cause.
