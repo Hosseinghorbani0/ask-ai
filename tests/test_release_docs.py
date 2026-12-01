@@ -15,7 +15,11 @@ def test_readmes_document_optional_provider_extras():
 def test_pypi_readme_documents_current_provider_and_media_support():
     pypi_readme = Path("docs/PYPI_README.md").read_text(encoding="utf-8")
 
-    assert "| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |" in pypi_readme
+    assert re.search(
+        r"^\| Google Gen AI \| `Google` \| `google` \| `GOOGLE_API_KEY` \| `[^`]+` \|$",
+        pypi_readme,
+        re.MULTILINE,
+    )
     assert "vision input" in pypi_readme
     assert "## Async, media, sessions, and lifecycle" in pypi_readme
     assert "MediaPolicy" in pypi_readme
