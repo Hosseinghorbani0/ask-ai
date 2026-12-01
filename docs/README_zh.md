@@ -69,9 +69,9 @@ python -m pip install "askai-python[all]"
 | 提供商 | 导入名 | Extra | 环境变量 | 默认模型 |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | 必须指定 Deployment |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | OpenAI 兼容 | `OpenAICompatibleProvider` | `openai` | 无（可选） | 创建时必填 |
@@ -113,7 +113,7 @@ print(response.text)
 | `frequency_penalty`、`presence_penalty`、`stop` | 由提供商支持的生成参数 |
 | `system_message`（别名 `system`、`prompt`） | 系统指令 |
 | `timeout` | 单次提供商调用超时（客户端默认 30 秒） |
-| `total_timeout` | 包含重试在内的整体截止时间 |
+| `total_timeout` | 重试与回退共享的绝对截止时间；sync 为尽力而为，无法中断阻塞调用 |
 | `retry` | 额外重试次数；默认 2 次（最多 3 次尝试） |
 | `json=True` | 请求 JSON 格式，可通过 `response.json` 解析 |
 | `response_model`、`validation_retries` | 解析并验证受支持的结构化模型 |
@@ -125,7 +125,7 @@ print(response.text)
 
 ## 重试、回退与路由
 
-对于可重试的临时故障，默认额外重试两次（最多三次尝试）。无效请求和认证错误不会重试。`Retry-After` 会遵循，但最多等待 30 秒。`timeout` 限制单次调用，`total_timeout` 限制整个操作。
+对于可重试的临时故障，默认额外重试两次（最多三次尝试）。无效请求和认证错误不会重试。`Retry-After` 会遵循，但最多等待 30 秒。`timeout` 限制单次调用，`total_timeout` 是重试与回退共享的绝对截止时间。async 调用可通过取消受到限制；sync 调用属于尽力而为，不能中断阻塞中的 provider 调用，因此会在控制权返回后检查截止时间。
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-只有遇到可重试的提供商错误时才会切换到下一个提供商。`Router` 提供基于策略的选择和整体 `max_attempts` 上限。重试或回退可能增加费用；流式输出已产生内容后不会重试。
+只有遇到可重试的提供商错误时才会切换到下一个提供商。指定 `providers` 时，默认总调用预算为 `len(providers) + retry`；`max_attempts` 可以降低此上限，且仅可与 `providers`/`fallback` 一起使用。`Router` 提供基于策略的选择和整体 `max_attempts` 上限。重试或回退可能增加费用；流式输出已产生内容后不会重试。
 
 ## 结构化输出
 
