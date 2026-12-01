@@ -69,9 +69,9 @@ Configura las credenciales en el entorno o pasa `api_key=` al crear el proveedor
 | Proveedor | Importación | Extra | Variable de entorno | Modelo predeterminado |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Se requiere el nombre del deployment |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | Compatible con OpenAI | `OpenAICompatibleProvider` | `openai` | Ninguna (opcional) | Obligatorio al crear |
@@ -113,7 +113,7 @@ Pasa opciones a cada solicitud o establece valores predeterminados con `provider
 | `frequency_penalty`, `presence_penalty`, `stop` | Controles compatibles según el proveedor |
 | `system_message` (`system`, `prompt`) | Instrucción del sistema |
 | `timeout` | Límite por llamada (30 segundos predeterminados en clientes de proveedor) |
-| `total_timeout` | Plazo para la operación completa, incluidos los reintentos |
+| `total_timeout` | Límite absoluto compartido entre reintentos y alternativas; en sync es de mejor esfuerzo y no interrumpe llamadas bloqueantes |
 | `retry` | Reintentos adicionales; predeterminado 2 (hasta 3 intentos) |
 | `json=True` | Solicita formato JSON y permite analizar `response.json` |
 | `response_model`, `validation_retries` | Analiza y valida un modelo estructurado compatible |
@@ -125,7 +125,7 @@ La compatibilidad depende del proveedor y del modelo. Las opciones desconocidas 
 
 ## Reintentos, alternativas y enrutamiento
 
-Por defecto se realizan dos reintentos ante fallos transitorios reintentables (hasta tres intentos). Los errores de solicitud inválida y autenticación no se reintentan. Se respeta `Retry-After` con un límite de 30 segundos. `timeout` limita una llamada; `total_timeout` limita toda la operación.
+Por defecto se realizan dos reintentos ante fallos transitorios reintentables (hasta tres intentos). Los errores de solicitud inválida y autenticación no se reintentan. Se respeta `Retry-After` con un límite de 30 segundos. `timeout` limita una llamada; `total_timeout` es un límite absoluto compartido entre reintentos y alternativas. Las llamadas async están limitadas por cancelación; las sync son de mejor esfuerzo y no pueden interrumpir una llamada bloqueante del proveedor, por lo que el vencimiento se comprueba al recuperar el control.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-La cadena de alternativas solo avanza ante errores reintentables. `Router` permite elegir según políticas y limita el total mediante `max_attempts`. Reintentar o recurrir a alternativas puede generar cargos adicionales; usa un plazo global y pocos reintentos para controlar coste y latencia. Un stream no se reintenta después de emitir fragmentos.
+La cadena de alternativas solo avanza ante errores reintentables. Con `providers`, el presupuesto total predeterminado es `len(providers) + retry`; `max_attempts` puede reducir ese límite y solo es válido con `providers`/`fallback`. `Router` permite elegir según políticas y limita el total mediante `max_attempts`. Reintentar o recurrir a alternativas puede generar cargos adicionales; usa un plazo global y pocos reintentos para controlar coste y latencia. Un stream no se reintenta después de emitir fragmentos.
 
 ## Salida estructurada
 
