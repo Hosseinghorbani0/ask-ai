@@ -69,9 +69,9 @@ python -m pip install "askai-python[all]"
 | المزوّد | الاستيراد | الإضافة | متغير البيئة | النموذج الافتراضي |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | يلزم تحديد deployment |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | متوافق مع OpenAI | `OpenAICompatibleProvider` | `openai` | لا يوجد (اختياري) | مطلوب عند الإنشاء |
@@ -113,7 +113,7 @@ print(response.text)
 | `frequency_penalty` و`presence_penalty` و`stop` | إعدادات يدعمها المزوّد |
 | `system_message` (الاسمان البديلان `system` و`prompt`) | تعليمات النظام |
 | `timeout` | مهلة استدعاء المزوّد الواحد (30 ثانية افتراضيًا في العملاء) |
-| `total_timeout` | مهلة العملية الكاملة بما فيها المحاولات |
+| `total_timeout` | مهلة مطلقة مشتركة للمحاولات والبدائل؛ في الوضع المتزامن هي أفضل جهد ولا تقاطع استدعاءً حاجبًا |
 | `retry` | عدد المحاولات الإضافية؛ الافتراضي 2 (حتى 3 محاولات) |
 | `json=True` | طلب إخراج JSON وإتاحة تحليله عبر `response.json` |
 | `response_model` و`validation_retries` | تحليل نموذج منظّم مدعوم والتحقق منه |
@@ -125,7 +125,7 @@ print(response.text)
 
 ## إعادة المحاولة والبدائل والتوجيه
 
-تُعاد المحاولة افتراضيًا مرتين عند الأعطال العابرة القابلة لإعادة المحاولة (حتى ثلاث محاولات). لا تُعاد أخطاء الطلبات غير الصالحة أو المصادقة. يُحترم `Retry-After` بحد أقصى 30 ثانية. يقيّد `timeout` استدعاءً واحدًا، بينما يقيّد `total_timeout` العملية كاملة.
+تُعاد المحاولة افتراضيًا مرتين عند الأعطال العابرة القابلة لإعادة المحاولة (حتى ثلاث محاولات). لا تُعاد أخطاء الطلبات غير الصالحة أو المصادقة. يُحترم `Retry-After` بحد أقصى 30 ثانية. يقيّد `timeout` استدعاءً واحدًا؛ ويمثل `total_timeout` مهلة مطلقة مشتركة للمحاولات والبدائل. عمليات async محدودة بالإلغاء؛ أما sync فلا يمكنها مقاطعة استدعاء مزوّد حاجب، لذا يُتحقق من انتهاء المهلة عند عودة التحكم.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-لا ينتقل التسلسل إلى المزوّد التالي إلا عند خطأ قابل لإعادة المحاولة. يوفّر `Router` اختيارًا قائمًا على السياسات وميزانية إجمالية عبر `max_attempts`. قد تؤدي المحاولات الإضافية إلى تكلفة إضافية. لا يعاد تشغيل البث بعد إصدار أجزاء منه.
+لا ينتقل التسلسل إلى المزوّد التالي إلا عند خطأ قابل لإعادة المحاولة. مع `providers`، تكون ميزانية الاستدعاءات الافتراضية الإجمالية `len(providers) + retry`؛ ويقلل `max_attempts` هذا الحد ولا يُستخدم إلا مع `providers`/`fallback`. يوفّر `Router` اختيارًا قائمًا على السياسات وميزانية إجمالية عبر `max_attempts`. قد تؤدي المحاولات الإضافية إلى تكلفة إضافية. لا يعاد تشغيل البث بعد إصدار أجزاء منه.
 
 ## المخرجات المنظّمة
 
