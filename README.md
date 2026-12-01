@@ -77,9 +77,9 @@ Set credentials in your environment or pass `api_key=` when constructing a provi
 | Provider | Import | Extra | Credential environment variable | Default model |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment name required |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required at construction |
@@ -130,7 +130,7 @@ Pass options to a request or set defaults using `provider.advanced(...)`. Option
 | `frequency_penalty`, `presence_penalty`, `stop` | Provider-supported sampling controls |
 | `system_message` (aliases: `system`, `prompt`) | System instruction |
 | `timeout` | Timeout for an individual provider call (default 30 seconds in provider clients) |
-| `total_timeout` | Deadline for the complete operation, including retries |
+| `total_timeout` | Shared deadline across retries and fallback; sync is best-effort and cannot interrupt a blocking call |
 | `retry` | Additional retry count; defaults to 2 (up to 3 attempts) |
 | `json=True` | Request JSON-formatted output and allow parsing via `response.json` |
 | `response_model`, `validation_retries` | Parse and validate a supported structured model |
@@ -152,7 +152,7 @@ response = client.ask(
 
 ## Retries, fallback, and routing
 
-Requests default to two retries for retryable transient failures (up to three attempts). Invalid requests, authentication failures, and other non-retryable errors are not retried. `Retry-After` is honored within a 30-second clamp. `timeout` limits an individual call; `total_timeout` bounds the complete retry operation.
+Requests default to two retries for retryable transient failures (up to three attempts). Invalid requests, authentication failures, and other non-retryable errors are not retried. `Retry-After` is honored within a 30-second clamp. `timeout` limits an individual call; `total_timeout` is one absolute deadline shared across retries and fallback. Async calls are cancellation-bounded; sync calls are best-effort and cannot interrupt a blocking provider call, so expiry is checked when control returns.
 
 Fallback can try provider classes or instances:
 
@@ -162,7 +162,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-The fallback chain advances only for retryable provider failures. `Router` provides policy-based selection and an overall `max_attempts` budget:
+The fallback chain advances only for retryable provider failures. With `providers`, the default total call budget is `len(providers) + retry` (one initial call per provider, plus the retry budget); retry slots are allocated before moving to later providers while reserving one initial call for each. `max_attempts` can lower this total cap and is valid only with `providers`/`fallback`. `Router` provides policy-based selection and its own overall `max_attempts` budget:
 
 ```python
 from ask_ai import OpenAI, Groq, Router
@@ -171,7 +171,7 @@ router = Router([OpenAI(), Groq()], max_attempts=2)
 response = router.ask("Hello", retry=1)
 ```
 
-Retries and fallbacks can multiply requests and associated provider charges. Set a small retry count and a total deadline for cost- and latency-sensitive work. A stream is not retried after chunks have already been yielded.
+Retries and fallbacks can incur additional requests and provider charges, but the shared budget prevents their counts from multiplying. Set a small retry count and a total deadline for cost- and latency-sensitive work. A stream is not retried after chunks have already been yielded.
 
 ## Structured output
 
