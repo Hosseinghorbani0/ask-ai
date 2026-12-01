@@ -10,6 +10,7 @@ from ..base import Response
 from ..capabilities import Capabilities
 from ..config import CONFIG_OPTION_NAMES, AdvancedConfig, validate_option_names
 from ..exceptions import APIKeyError, ProviderError, map_provider_exception
+from ..model_defaults import DEFAULT_OPENROUTER_MODEL
 from .openai_provider import OpenAIProvider
 
 
@@ -44,7 +45,7 @@ class OpenRouterProvider(OpenAIProvider):
         )
         self._async_client = None
 
-        self.model = model or "openai/gpt-4o"
+        self.model = model or DEFAULT_OPENROUTER_MODEL
         self.persona = None
         self.config = AdvancedConfig(**kwargs)
 
@@ -65,7 +66,7 @@ class OpenRouterProvider(OpenAIProvider):
         return "OPENROUTER_API_KEY"
 
     def _get_default_model(self):
-        return "openai/gpt-4o"
+        return DEFAULT_OPENROUTER_MODEL
 
     def _get_media_tools(self) -> list[dict[str, Any]]:
         # OpenRouter does not support media endpoints
