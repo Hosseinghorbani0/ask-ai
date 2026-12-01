@@ -48,9 +48,9 @@ Set the provider credential in an environment variable or pass `api_key=` to its
 | Provider | Import | Extra | Environment variable | Default model |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment required |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required |
@@ -77,7 +77,7 @@ The public methods are `ask()` (sync), `ask_async()` (async), `ask_stream()` (sy
 
 Set options per request or via `provider.advanced(...)`. Common options include `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `system_message` (also `system` or `prompt`), `timeout`, `total_timeout`, `retry`, `json`, `response_model`, `validation_retries`, `output_type`, `clean`, `strip`, `code`, and `strict_options`.
 
-Unknown options warn by default; `strict_options=True` raises `ValueError`. Provider support for individual options varies. `timeout` limits an individual provider call; `total_timeout` bounds the complete operation. Retry defaults to 2 additional attempts for transient failures, honors `Retry-After` with a 30-second clamp, and does not retry non-retryable errors. Retry/fallback requests can incur additional charges. A stream is not retried after chunks have been yielded.
+Unknown options warn by default; `strict_options=True` raises `ValueError`. Provider support for individual options varies. `timeout` limits an individual provider call; `total_timeout` is one absolute deadline shared across retries and fallback. Async calls are cancellation-bounded; sync calls are best-effort and cannot interrupt a blocking provider call, so expiry is checked when control returns. Retry defaults to 2 additional attempts for transient failures, honors `Retry-After` with a 30-second clamp, and does not retry non-retryable errors. With `providers`, the default total call budget is `len(providers) + retry` (one initial call per provider, plus the retry budget); `max_attempts` can lower this cap and is valid only with `providers`/`fallback`. Retry/fallback requests can incur additional charges. A stream is not retried after chunks have been yielded.
 
 Fallback can be requested with `providers=[OpenAI, Groq]`. `Router` provides policy-based selection and a `max_attempts` budget. See the [full guide](https://github.com/Hosseinghorbani0/ask-ai#retries-fallback-and-routing) for examples.
 
