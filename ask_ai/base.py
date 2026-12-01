@@ -465,9 +465,13 @@ class BaseProvider:
         if providers:
             if not isinstance(providers, (list, tuple)):
                 providers = [providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                providers, kwargs
+            )
             errors = []
             last_error = None
-            for p in providers:
+            for p, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
                         p_inst = p()
@@ -480,10 +484,16 @@ class BaseProvider:
                 else:
                     p_inst = p
                 try:
-                    return p_inst.ask(query, **kwargs)
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    response = p_inst.ask(query, **attempt_options)
+                    self._ensure_fallback_deadline(fallback_deadline)
+                    return response
                 except Exception as e:
                     if not self._is_retryable_error(e):
                         raise
+                    self._ensure_fallback_deadline(fallback_deadline, e)
                     last_error = e
                     provider_name = p_inst.__class__.__name__
                     errors.append(safe_provider_error_label(provider_name, e))
@@ -494,6 +504,8 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         output_type = kwargs.get('output_type')
@@ -517,9 +529,13 @@ class BaseProvider:
         if providers:
             if not isinstance(providers, (list, tuple)):
                 providers = [providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                providers, kwargs
+            )
             errors = []
             last_error = None
-            for p in providers:
+            for p, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
                         p_inst = p()
@@ -533,13 +549,19 @@ class BaseProvider:
                     p_inst = p
                 try:
                     emitted = False
-                    for chunk in p_inst.ask_stream(query, **kwargs):
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    for chunk in self._iter_fallback_stream(
+                        p_inst.ask_stream(query, **attempt_options), fallback_deadline
+                    ):
                         emitted = True
                         yield chunk
                     return
                 except Exception as e:
                     if emitted or not self._is_retryable_error(e):
                         raise
+                    self._ensure_fallback_deadline(fallback_deadline, e)
                     last_error = e
                     provider_name = p_inst.__class__.__name__
                     errors.append(safe_provider_error_label(provider_name, e))
@@ -550,6 +572,8 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         retry = int(
@@ -569,12 +593,22 @@ class BaseProvider:
         if fallback_providers:
             if not isinstance(fallback_providers, (list, tuple)):
                 fallback_providers = [fallback_providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                fallback_providers, kwargs
+            )
             last_error = None
-            for provider in fallback_providers:
+            for provider, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 emitted = False
                 try:
                     provider_instance = provider() if isinstance(provider, type) else provider
-                    for event in provider_instance.ask_stream_events(query, **kwargs):
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    for event in self._iter_fallback_stream(
+                        provider_instance.ask_stream_events(query, **attempt_options),
+                        fallback_deadline,
+                    ):
                         if isinstance(event, Error):
                             if not emitted and event.emitted_chunks == 0:
                                 if not self._is_retryable_error(event.error):
@@ -594,11 +628,14 @@ class BaseProvider:
                     if not self._is_retryable_error(error):
                         yield Error(error=error, emitted_chunks=0)
                         return
+                    self._ensure_fallback_deadline(fallback_deadline, error)
                     last_error = Error(error=error, emitted_chunks=0)
             if last_error is not None:
                 yield last_error
             return
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         emitted_chunks = 0
         text_parts = []
         usage = None
@@ -641,9 +678,13 @@ class BaseProvider:
         if providers:
             if not isinstance(providers, (list, tuple)):
                 providers = [providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                providers, kwargs
+            )
             errors = []
             last_error = None
-            for p in providers:
+            for p, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
                         p_inst = p()
@@ -656,10 +697,28 @@ class BaseProvider:
                 else:
                     p_inst = p
                 try:
-                    return await p_inst.ask_async(query, **kwargs)
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    if fallback_deadline is None:
+                        response = await p_inst.ask_async(query, **attempt_options)
+                    else:
+                        remaining = self._remaining_fallback_time(fallback_deadline)
+                        try:
+                            response = await asyncio.wait_for(
+                                p_inst.ask_async(query, **attempt_options),
+                                timeout=remaining,
+                            )
+                        except asyncio.TimeoutError as timeout_error:
+                            raise ProviderTimeoutError(
+                                "Total request deadline exceeded."
+                            ) from timeout_error
+                    self._ensure_fallback_deadline(fallback_deadline)
+                    return response
                 except Exception as e:
                     if not self._is_retryable_error(e):
                         raise
+                    self._ensure_fallback_deadline(fallback_deadline, e)
                     last_error = e
                     provider_name = p_inst.__class__.__name__
                     errors.append(safe_provider_error_label(provider_name, e))
@@ -670,6 +729,8 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         output_type = kwargs.get('output_type')
@@ -693,9 +754,13 @@ class BaseProvider:
         if providers:
             if not isinstance(providers, (list, tuple)):
                 providers = [providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                providers, kwargs
+            )
             errors = []
             last_error = None
-            for p in providers:
+            for p, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
                         p_inst = p()
@@ -709,13 +774,20 @@ class BaseProvider:
                     p_inst = p
                 try:
                     emitted = False
-                    async for chunk in p_inst.ask_stream_async(query, **kwargs):
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    async for chunk in self._aiter_fallback_stream(
+                        p_inst.ask_stream_async(query, **attempt_options),
+                        fallback_deadline,
+                    ):
                         emitted = True
                         yield chunk
                     return
                 except Exception as e:
                     if emitted or not self._is_retryable_error(e):
                         raise
+                    self._ensure_fallback_deadline(fallback_deadline, e)
                     last_error = e
                     provider_name = p_inst.__class__.__name__
                     errors.append(safe_provider_error_label(provider_name, e))
@@ -726,6 +798,8 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         retry = int(
@@ -746,12 +820,24 @@ class BaseProvider:
         if fallback_providers:
             if not isinstance(fallback_providers, (list, tuple)):
                 fallback_providers = [fallback_providers]
+            fallback_plan, fallback_options, fallback_deadline = self._fallback_plan(
+                fallback_providers, kwargs
+            )
             last_error = None
-            for provider in fallback_providers:
+            for provider, retry in fallback_plan:
+                self._ensure_fallback_deadline(fallback_deadline)
                 emitted = False
                 try:
                     provider_instance = provider() if isinstance(provider, type) else provider
-                    async for event in provider_instance.ask_stream_events_async(query, **kwargs):
+                    attempt_options = self._fallback_options(
+                        fallback_options, fallback_deadline, retry
+                    )
+                    async for event in self._aiter_fallback_stream(
+                        provider_instance.ask_stream_events_async(
+                            query, **attempt_options
+                        ),
+                        fallback_deadline,
+                    ):
                         if isinstance(event, Error):
                             if not emitted and event.emitted_chunks == 0:
                                 if not self._is_retryable_error(event.error):
@@ -771,11 +857,14 @@ class BaseProvider:
                     if not self._is_retryable_error(error):
                         yield Error(error=error, emitted_chunks=0)
                         return
+                    self._ensure_fallback_deadline(fallback_deadline, error)
                     last_error = Error(error=error, emitted_chunks=0)
             if last_error is not None:
                 yield last_error
             return
 
+        if "max_attempts" in kwargs:
+            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         emitted_chunks = 0
         text_parts = []
         usage = None
@@ -859,6 +948,139 @@ class BaseProvider:
         if total_timeout is None:
             return None
         return time.monotonic() + float(total_timeout)
+
+    def _fallback_plan(
+        self, providers: list[Any], options: dict[str, Any]
+    ) -> tuple[list[tuple[Any, int]], dict[str, Any], Optional[float]]:
+        fallback_options = dict(options)
+        max_attempts = fallback_options.pop("max_attempts", None)
+        if max_attempts is not None and (
+            isinstance(max_attempts, bool)
+            or not isinstance(max_attempts, int)
+            or max_attempts < 1
+        ):
+            raise ValueError("max_attempts must be a positive integer.")
+
+        configured_options = getattr(getattr(self, "config", None), "extra", {})
+        retry = int(
+            fallback_options.get(
+                "retry", configured_options.get("retry", DEFAULT_RETRY_COUNT)
+            )
+            or 0
+        )
+        if retry < 0:
+            raise ValueError("retry must be non-negative.")
+        total_budget = len(providers) + retry
+        if max_attempts is not None:
+            total_budget = min(total_budget, max_attempts)
+
+        provider_slots = min(len(providers), total_budget)
+        retry_slots = total_budget - provider_slots
+        retries_by_provider = []
+        remaining_budget = total_budget
+        remaining_retries = retry_slots
+        for index, provider in enumerate(providers[:provider_slots]):
+            remaining_providers = provider_slots - index - 1
+            provider_retries = min(
+                remaining_retries,
+                max(0, remaining_budget - remaining_providers - 1),
+            )
+            retries_by_provider.append((provider, provider_retries))
+            remaining_budget -= provider_retries + 1
+            remaining_retries -= provider_retries
+
+        deadline = self._create_fallback_deadline(fallback_options)
+        return retries_by_provider, fallback_options, deadline
+
+    def _create_fallback_deadline(self, options: dict[str, Any]) -> Optional[float]:
+        configured_options = getattr(getattr(self, "config", None), "extra", {})
+        total_timeout = options.get(
+            "total_timeout", configured_options.get("total_timeout")
+        )
+        if total_timeout is None:
+            return None
+        total_timeout = float(total_timeout)
+        if not math.isfinite(total_timeout) or total_timeout <= 0:
+            raise ValueError("total_timeout must be a finite positive number.")
+        return time.monotonic() + total_timeout
+
+    @staticmethod
+    def _remaining_fallback_time(deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderTimeoutError("Total request deadline exceeded.")
+        return remaining
+
+    @classmethod
+    def _ensure_fallback_deadline(
+        cls, deadline: Optional[float], cause: Optional[Exception] = None
+    ) -> None:
+        if deadline is not None:
+            try:
+                cls._remaining_fallback_time(deadline)
+            except ProviderTimeoutError as timeout_error:
+                if cause is not None:
+                    raise timeout_error from cause
+                raise
+
+    def _fallback_options(
+        self,
+        options: dict[str, Any],
+        deadline: Optional[float],
+        retry: int,
+    ) -> dict[str, Any]:
+        attempt_options = {**options, "retry": retry}
+        if deadline is not None:
+            attempt_options["total_timeout"] = self._remaining_fallback_time(deadline)
+        return attempt_options
+
+    def _iter_fallback_stream(
+        self, stream: Iterator[Any], deadline: Optional[float]
+    ) -> Iterator[Any]:
+        iterator = iter(stream)
+        try:
+            while True:
+                self._ensure_fallback_deadline(deadline)
+                try:
+                    item = next(iterator)
+                except StopIteration:
+                    return
+                self._ensure_fallback_deadline(deadline)
+                yield item
+        finally:
+            close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
+
+    async def _aiter_fallback_stream(
+        self, stream: Any, deadline: Optional[float]
+    ) -> AsyncIterator[Any]:
+        iterator = aiter(stream)
+        try:
+            while True:
+                if deadline is None:
+                    try:
+                        item = await anext(iterator)
+                    except StopAsyncIteration:
+                        return
+                else:
+                    remaining = self._remaining_fallback_time(deadline)
+                    try:
+                        item = await asyncio.wait_for(
+                            anext(iterator), timeout=remaining
+                        )
+                    except StopAsyncIteration:
+                        return
+                    except asyncio.TimeoutError as timeout_error:
+                        raise ProviderTimeoutError(
+                            "Total request deadline exceeded."
+                        ) from timeout_error
+                self._ensure_fallback_deadline(deadline)
+                yield item
+        finally:
+            close = getattr(iterator, "aclose", None)
+            if close is not None:
+                await close()
 
     @staticmethod
     def _apply_deadline(config: AdvancedConfig, deadline: Optional[float]) -> float:
