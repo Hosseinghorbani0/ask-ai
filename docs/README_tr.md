@@ -69,9 +69,9 @@ Kimlik bilgilerini ortam değişkeninde tutun veya sağlayıcı oluştururken `a
 | Sağlayıcı | İçe aktarma | Ek | Ortam değişkeni | Varsayılan model |
 |---|---|---|---|---|
 | OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
-| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-2.0-flash` |
-| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
+| Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment adı gerekli |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
 | OpenAI uyumlu | `OpenAICompatibleProvider` | `openai` | Yok (isteğe bağlı) | Oluştururken gerekli |
@@ -113,7 +113,7 @@ Seçenekleri isteğe ekleyin veya `provider.advanced(...)` ile varsayılanları 
 | `frequency_penalty`, `presence_penalty`, `stop` | Sağlayıcının desteklediği üretim denetimleri |
 | `system_message` (diğer adları: `system`, `prompt`) | Sistem talimatı |
 | `timeout` | Tek sağlayıcı çağrısının sınırı (istemcilerde varsayılan 30 saniye) |
-| `total_timeout` | Yeniden denemeler dahil tüm işlem için süre sınırı |
+| `total_timeout` | Yeniden deneme ve yedekler arasında paylaşılan mutlak süre sınırı; sync kullanımda best-effort'tur ve engellenmiş çağrıyı kesmez |
 | `retry` | Ek deneme sayısı; varsayılan 2 (en fazla 3 deneme) |
 | `json=True` | JSON biçimi ister ve `response.json` ayrıştırmasını sağlar |
 | `response_model`, `validation_retries` | Desteklenen yapılandırılmış modeli ayrıştırır/doğrular |
@@ -125,7 +125,7 @@ Seçenek desteği sağlayıcıya ve modele göre değişir. Bilinmeyen seçenekl
 
 ## Yeniden deneme, yedek sağlayıcı ve yönlendirme
 
-Yeniden denenebilir geçici hatalarda varsayılan olarak iki ek deneme yapılır (toplam üç denemeye kadar). Geçersiz istek ve kimlik doğrulama hataları yeniden denenmez. `Retry-After` en fazla 30 saniye olacak şekilde uygulanır. `timeout` tek çağrıyı, `total_timeout` tüm işlemi sınırlar.
+Yeniden denenebilir geçici hatalarda varsayılan olarak iki ek deneme yapılır (toplam üç denemeye kadar). Geçersiz istek ve kimlik doğrulama hataları yeniden denenmez. `Retry-After` en fazla 30 saniye olacak şekilde uygulanır. `timeout` tek çağrıyı sınırlar; `total_timeout`, yeniden deneme ve yedekler arasında paylaşılan mutlak süredir. Async çağrılar iptal ile sınırlanır; sync çağrılar best-effort'tur ve engellenmiş sağlayıcı çağrısını kesemez, süre aşımı kontrol geri döndüğünde denetlenir.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-Yedek sağlayıcıya yalnızca yeniden denenebilir sağlayıcı hatalarında geçilir. `Router`, politika tabanlı seçim ve genel `max_attempts` sınırı sunar. Yeniden deneme ek maliyet getirebilir. Akış parçası gönderildikten sonra akış yeniden denenmez.
+Yedek sağlayıcıya yalnızca yeniden denenebilir sağlayıcı hatalarında geçilir. `providers` verildiğinde varsayılan toplam çağrı bütçesi `len(providers) + retry` olur; `max_attempts` bu sınırı düşürebilir ve yalnızca `providers`/`fallback` ile geçerlidir. `Router`, politika tabanlı seçim ve genel `max_attempts` sınırı sunar. Yeniden deneme ek maliyet getirebilir. Akış parçası gönderildikten sonra akış yeniden denenmez.
 
 ## Yapılandırılmış çıktı
 
