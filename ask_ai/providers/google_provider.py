@@ -9,7 +9,7 @@ from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, StructuredValidationError, map_provider_exception
 from ..model_defaults import DEFAULT_GOOGLE_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -17,7 +17,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
-from ._sdk import finish_reason, google_sdk
+from ._sdk import check_structured_result, finish_reason, google_sdk
 
 if TYPE_CHECKING:
     import httpx
@@ -207,7 +207,10 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = self.client.models.generate_content(**request)
+            check_structured_result(response, config)
             return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
 
@@ -294,7 +297,10 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = await self.client.aio.models.generate_content(**request)
+            check_structured_result(response, config)
             return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
 

@@ -6,7 +6,7 @@ from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, StructuredValidationError, map_provider_exception
 from ..model_defaults import DEFAULT_ANTHROPIC_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -14,7 +14,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
-from ._sdk import anthropic_sdk, finish_reason
+from ._sdk import anthropic_sdk, check_structured_result, finish_reason
 
 logger = logging.getLogger("ask_ai")
 
@@ -126,6 +126,7 @@ class AnthropicProvider(BaseProvider):
             else:
                 response = self.client.messages.create(**kwargs)
 
+            check_structured_result(response, config)
             text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
@@ -135,6 +136,8 @@ class AnthropicProvider(BaseProvider):
                     getattr(response, "usage", None), "input_tokens", "output_tokens"
                 ),
             )
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "API") from e
 
@@ -188,6 +191,7 @@ class AnthropicProvider(BaseProvider):
             else:
                 response = await self.async_client.messages.create(**kwargs)
 
+            check_structured_result(response, config)
             text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
@@ -197,6 +201,8 @@ class AnthropicProvider(BaseProvider):
                     getattr(response, "usage", None), "input_tokens", "output_tokens"
                 ),
             )
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "API") from e
 

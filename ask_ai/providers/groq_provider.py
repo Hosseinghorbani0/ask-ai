@@ -6,7 +6,7 @@ from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, StructuredValidationError, map_provider_exception
 from ..model_defaults import DEFAULT_GROQ_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -15,7 +15,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
-from ._sdk import finish_reason, groq_sdk
+from ._sdk import check_structured_result, finish_reason, groq_sdk
 
 logger = logging.getLogger("ask_ai")
 
@@ -104,6 +104,7 @@ class GroqProvider(BaseProvider):
                 )
             else:
                 response = self.client.chat.completions.create(**kwargs)
+            check_structured_result(response, config)
             return Response(
                 text=response.choices[0].message.content or "",
                 finish_reason=finish_reason(response),
@@ -114,6 +115,8 @@ class GroqProvider(BaseProvider):
                     "total_tokens",
                 ),
             )
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Groq", "API") from e
 
@@ -184,6 +187,7 @@ class GroqProvider(BaseProvider):
                 )
             else:
                 response = await self.async_client.chat.completions.create(**kwargs)
+            check_structured_result(response, config)
             return Response(
                 text=response.choices[0].message.content or "",
                 finish_reason=finish_reason(response),
@@ -194,6 +198,8 @@ class GroqProvider(BaseProvider):
                     "total_tokens",
                 ),
             )
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, "Groq", "API") from e
 

@@ -7,7 +7,13 @@ from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
-from ..exceptions import APIKeyError, MediaSecurityError, ProviderError, map_provider_exception
+from ..exceptions import (
+    APIKeyError,
+    MediaSecurityError,
+    ProviderError,
+    StructuredValidationError,
+    map_provider_exception,
+)
 from ..media import AudioObject, ImageObject
 from ..model_defaults import DEFAULT_OPENAI_MODEL
 from ..observability import usage_from_fields
@@ -17,7 +23,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
-from ._sdk import finish_reason, openai_sdk
+from ._sdk import check_structured_result, finish_reason, openai_sdk
 
 
 class OpenAIProvider(BaseProvider):
@@ -87,11 +93,14 @@ class OpenAIProvider(BaseProvider):
                 )
             else:
                 response = self.client.chat.completions.create(**native_kwargs)
+            check_structured_result(response, config)
             result = self._process_chat_response(response, messages, config)
             result.usage = usage_from_fields(
                 getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
             )
             return result
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "API") from e
 
@@ -166,11 +175,14 @@ class OpenAIProvider(BaseProvider):
                 )
             else:
                 response = await self.async_client.chat.completions.create(**native_kwargs)
+            check_structured_result(response, config)
             result = self._process_chat_response(response, messages, config)
             result.usage = usage_from_fields(
                 getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
             )
             return result
+        except StructuredValidationError:
+            raise
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "API") from e
 

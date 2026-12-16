@@ -216,6 +216,8 @@ with OpenAI() as client:
     print(response.parsed.title)
 ```
 
+On the development branch, an explicit provider refusal, content block or tool-only response raises `StructuredValidationError` when you use `response_model`. AskAI stops without sending that response back for correction or trying another provider. Ordinary invalid JSON still follows `validation_retries`.
+
 AskAI validates structured responses locally. An explicit HTTP 400 or 422 rejection of native structured output can trigger one resend using the schema in the prompt, when the attempt budget permits. Ambiguous errors, unrelated parameters and unsupported schema keywords do not authorize this downgrade. Use `max_attempts=1` to prevent a resend. All streaming methods reject `response_model` and `validation_retries` before dispatch. Fixed tuples and optional fields whose omission differs from null use prompt-based schemas. External JSON Schema references are rejected.
 
 ## Streaming and asynchronous use
