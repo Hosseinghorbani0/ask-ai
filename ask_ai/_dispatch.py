@@ -11,6 +11,7 @@ from typing import Any, Optional, TypeVar
 from .exceptions import ProviderTimeoutError
 
 _T = TypeVar("_T")
+_CLOCK_RESOLUTION = time.get_clock_info("monotonic").resolution
 logger = logging.getLogger("ask_ai")
 
 
@@ -30,7 +31,9 @@ async def await_before(start: Callable[[], Awaitable[_T]], deadline: Optional[fl
     """Start only while time remains. Await cancellation and reject a late result."""
     if deadline is None:
         return await start()
-    seconds = remaining(deadline)
+    # asyncio timers can run one clock tick early (about 16 ms on some Windows
+    # hosts). Pad only the cancellation timer. The result cutoff stays exact.
+    seconds = remaining(deadline) + _CLOCK_RESOLUTION
     try:
         if sys.version_info >= (3, 11):
             # Keep successive reads of an async iterator in the consumer's task.

@@ -1,5 +1,6 @@
 """Cross-provider dispatch must respect deadlines and ownership even for external adapters."""
 import asyncio
+import time
 from contextlib import aclosing
 
 import pytest
@@ -318,3 +319,49 @@ def test_stream_cleanup_does_not_replace_primary_error_or_authorize_fallback(asy
         else:
             list(router.ask_stream("q"))
     assert not backup.calls
+
+
+@pytest.mark.parametrize("swallow", [False, True])
+def test_coarse_timer_cannot_trigger_early_fallback_or_accept_late_result(monkeypatch, swallow):
+    # asyncio may schedule a callback up to one monotonic clock tick early.
+    async def run():
+        from ask_ai import _dispatch
+
+        tick = 0.05
+        loop = asyncio.get_running_loop()
+        call_at = loop.call_at
+        monkeypatch.setattr(_dispatch, "_CLOCK_RESOLUTION", tick + _dispatch._CLOCK_RESOLUTION)
+
+        def early(when, callback, *args, **kwargs):
+            return call_at(when - tick, callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_at", early)
+
+        class Slow(Client):
+            async def ask_async(self, query, **kwargs):
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if swallow:
+                        return Response("late")
+                    raise
+
+        backup = Client()
+        with pytest.raises(ProviderTimeoutError, match="deadline"):
+            await Router([Slow(), backup]).ask_async("q", total_timeout=0.08)
+        assert backup.calls == 0
+
+    asyncio.run(asyncio.wait_for(run(), timeout=2))
+
+
+def test_native_timeout_before_deadline_keeps_its_identity():
+    from ask_ai._dispatch import await_before
+
+    failure = asyncio.TimeoutError("local read timeout")
+
+    async def fail():
+        raise failure
+
+    with pytest.raises(asyncio.TimeoutError) as exc:
+        asyncio.run(await_before(fail, time.monotonic() + 30))
+    assert exc.value is failure
