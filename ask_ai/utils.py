@@ -1,6 +1,9 @@
 import json
 import re
-from typing import Any, Union
+from collections.abc import Iterator
+
+from ._json import JSONValue, loads
+from .exceptions import AskAIParsingError
 
 # Pre-compiled regex patterns for performance
 _CODE_BLOCK_RE = re.compile(r'```(?:[\w]*\n)?(.*?)```', re.DOTALL)
@@ -37,30 +40,26 @@ def strip_tags(text: str) -> str:
     return text.strip()
 
 
-def parse_json(text: str) -> Union[dict[str, Any], list[Any]]:
-    """Tries to parse JSON from text, employing cleaning if necessary."""
-    # Direct parse
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # Try cleaning markdown wrappers
+def _json_candidates(text: str) -> Iterator[str]:
+    yield text
     cleaned = clean_markdown(text)
-    try:
-        return json.loads(cleaned)
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # Try extracting JSON from code blocks
+    if cleaned != text:
+        yield cleaned
     match = _JSON_BLOCK_RE.search(text)
-    if match:
-        try:
-            return json.loads(match.group(1).strip())
-        except (json.JSONDecodeError, TypeError):
-            pass
+    if match and match.group(1).strip() != cleaned:
+        yield match.group(1).strip()
 
-    from .exceptions import AskAIParsingError
+
+def parse_json(text: str) -> JSONValue:
+    """Accept Markdown wrappers, while retaining the same value checks as structured output."""
+    for candidate in _json_candidates(text):
+        try:
+            return loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        except (ValueError, RecursionError, TypeError):
+            # A complete but ambiguous or out-of-range value is terminal.
+            break
     raise AskAIParsingError(
         f"Failed to parse JSON from response ({len(text)} characters)."
     )

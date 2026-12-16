@@ -72,9 +72,17 @@ The old text matcher paired any mention of schema with any unsupported option. A
 
 A separate [nested fallback probe](../tests/test_schema_negotiation.py) verified that the failed provider sees its own invalid output for validation feedback and the next receives only the original request. This was already correct and is now regression tested.
 
+### JSON integrity and final verification
+
+The default Python decoder [keeps the last value for repeated keys](https://docs.python.org/3/library/json.html#repeated-names). [RFC 8259 section 4](https://www.rfc-editor.org/rfc/rfc8259#section-4) highlights the interoperability risk. Both readers reject duplicates within a single object, including escaped equivalents, and floating-point overflow. Keep the raw response available to applications that need different semantics. The plain reader still accepts Markdown fences. Validation errors participate in the existing correction budget.
+
+Generate one typed branch per scalar kind for [mixed enum values](https://json-schema.org/understanding-json-schema/reference/enum). In particular `Literal["pending", 1, None]` must accept all three cases without treating `true` as 1. See [JSON integrity tests](../tests/test_json_integrity.py).
+
+An alternating run of the import probe on the final checkout and 7c079fe, using seven new processes per checkout on the same machine, yielded medians of 66.8 ms and 1,720 ms respectively. The new checkout added 129 modules and loaded zero vendor SDKs. Timing varies by host and load. The structural guarantee matters more than any one median.
+
 ### Continuation
 
-- Local CPython 3.13.5 passed 740 tests with 86% statement coverage, Ruff and mypy with untyped bodies checked. One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
+- Local CPython 3.13.5 passed 791 tests with 86% statement coverage, Ruff and mypy with untyped bodies checked (28 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Review numeric and duplicate-key handling in structured output. Also review media file handling, where tests exercise a smaller share of the code. Prioritize reproducible user impact over increasing coverage alone.
+- Review media file handling, especially short writes, temporary file lifetime and playback failure paths. Also probe provider cancellation while the SDK retries internally. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.

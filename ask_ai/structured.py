@@ -1,5 +1,5 @@
 import enum
-import json
+import math
 import re
 import types
 import typing
@@ -8,6 +8,7 @@ from dataclasses import MISSING, fields, is_dataclass
 from typing import Any, Literal, Optional, get_args, get_origin, get_type_hints
 
 from ._budget import RequestBudget
+from ._json import loads
 from .exceptions import StructuredValidationError
 
 
@@ -15,34 +16,35 @@ class _UnsupportedNativeSchema(ValueError):
     pass
 
 
+def _choice_value(choice: Any) -> Any:
+    return choice.value if isinstance(choice, enum.Enum) else choice
+
+
+def _choice_schema(choices: typing.Iterable[Any]) -> dict[str, Any]:
+    types_by_value = {str: "string", bool: "boolean", int: "integer", float: "number", type(None): "null"}
+    grouped: dict[str, list[Any]] = {}
+    for choice in choices:
+        value = _choice_value(choice)
+        kind = types_by_value.get(type(value))
+        if kind is None or (kind == "number" and not math.isfinite(value)):
+            raise StructuredValidationError("Enum and Literal values must be finite JSON scalars.")
+        grouped.setdefault(kind, []).append(value)
+    if not grouped:
+        raise StructuredValidationError("An empty enum cannot describe a response.")
+    variants = [{"type": kind, "enum": values} for kind, values in grouped.items()]
+    return variants[0] if len(variants) == 1 else {"anyOf": variants}
+
+
 def _schema_for_type(annotation: Any) -> dict[str, Any]:
     origin = get_origin(annotation)
     args = get_args(annotation)
 
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
-        values = [member.value for member in annotation]
-        value_type = type(values[0]) if values else str
-        json_type = {
-            str: "string",
-            bool: "boolean",
-            int: "integer",
-            float: "number",
-        }.get(value_type)
-        if json_type is not None:
-            return {"type": json_type, "enum": values}
+        return _choice_schema(annotation)
     if origin in (typing.Union, types.UnionType):
         return {"anyOf": [_schema_for_type(option) for option in args]}
     if origin is Literal:
-        values = list(args)
-        literal_types = {
-            str: "string",
-            bool: "boolean",
-            int: "integer",
-            float: "number",
-            type(None): "null",
-        }
-        literal_type = literal_types.get(type(values[0]), "string") if values else "string"
-        return {"type": literal_type, "enum": values}
+        return _choice_schema(args)
     if origin is tuple and args and args[-1] is not Ellipsis:
         return {
             "type": "array",
@@ -371,11 +373,16 @@ def _parse_structured_value(value: Any, expected: Any) -> Any:
             for key, item in value.items()
         }
     if origin is Literal:
-        if any(type(value) is type(option) and value == option for option in args):
-            return value
+        for option in args:
+            candidate = _choice_value(option)
+            if type(value) is type(candidate) and value == candidate:
+                return option
         raise StructuredValidationError("Unexpected literal value.")
     if expected is float and type(value) is int:
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError as error:
+            raise StructuredValidationError("Integer exceeds the finite float range.") from error
     if expected is int and isinstance(value, bool):
         raise StructuredValidationError("Expected an integer.")
     if not isinstance(expected, type) or not isinstance(value, expected):
@@ -446,14 +453,10 @@ def preflight_schema(model_class: Any) -> Optional[dict[str, Any]]:
     return json_schema_for_model(model_class)
 
 
-def _invalid_constant(value: str) -> None:
-    raise ValueError(f"Invalid JSON constant {value}")
-
-
 def parse_structured(text: str, model_class: Any) -> Any:
     """Parse and validate JSON text against a supported response schema."""
     try:
-        data = json.loads(text, parse_constant=_invalid_constant)
+        data = loads(text)
     except (TypeError, ValueError, RecursionError) as error:
         raise StructuredValidationError(f"Structured response is not valid JSON: {error}") from error
 

@@ -123,6 +123,8 @@ Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `
 
 The `Response` provides `text`, unmodified `raw`, parsed `json`, `parsed`/`pydantic` when `response_model` was requested, optional `media`, `usage`, and `metadata`. `response.json` parses the response text; use `json=True` to request JSON-style output, or `response_model=...` when validation is required.
 
+On the development branch both parsers reject duplicate object keys and numbers that would become non-finite floats. `response.json` raises `AskAIParsingError` and still accepts fenced JSON. Schema validation raises `StructuredValidationError` and still requires a bare JSON value. Use `response.raw` if your application needs a different decoding policy.
+
 ## Request options
 
 Constructor defaults are updated by `provider.advanced(...)`, then by session defaults, then by the request. Each layer accepts `config=AdvancedConfig(...)`. Explicit keywords win within that layer. Use `response_model=None` to disable inherited structured validation or `output_type="text"` to override a media setting. Set `strict_options=True` to reject unknown option names.

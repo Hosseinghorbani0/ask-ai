@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Both JSON readers now reject repeated object keys and non-finite numbers. Previously a repeated key kept the last value. Use `response.raw` for custom decoding. Mixed-type `Literal` and enum choices generate a schema for each scalar type.
 - Limit prompt-based schema resends to explicit rejection of the native output feature. Unrelated parameter errors and invalid schema keywords no longer trigger extra requests.
 - Prevent pending or queued turns from restoring conversation history after `session.clear()`. Clearing no longer waits on network I/O.
 - Compare declared capabilities without credentials or vendor packages via `ask-ai --list-providers` or `OpenAI.declared_capabilities`.

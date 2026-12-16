@@ -26,6 +26,7 @@ from ._dispatch import (
     iter_before,
     remaining,
 )
+from ._json import JSONValue as JSONValue
 from .capabilities import Capabilities
 from .config import CONFIG_OPTION_NAMES, AdvancedConfig, expand_options, validate_option_names
 from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate
@@ -45,15 +46,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("ask_ai")
 DEFAULT_RETRY_COUNT = 2
 MAX_RETRY_DELAY = 30.0
-JSONValue = Union[
-    None,
-    bool,
-    int,
-    float,
-    str,
-    list["JSONValue"],
-    dict[str, "JSONValue"],
-]
 
 
 def _retry_after_seconds(error: Exception) -> Optional[float]:
