@@ -1,10 +1,5 @@
 from collections.abc import AsyncIterator, Iterator
 
-try:
-    import openai
-except ImportError:
-    openai = None
-
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
@@ -19,6 +14,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
+from ._sdk import openai_sdk
 
 
 class OpenAIProvider(BaseProvider):
@@ -41,10 +37,7 @@ class OpenAIProvider(BaseProvider):
         if not self.api_key:
             raise APIKeyError("OpenAI API Key is missing. Set OPENAI_API_KEY env var or pass api_key=")
 
-        if openai is None:
-            raise ProviderError("OpenAI client library not installed. Run: pip install openai")
-
-        self.client = openai.OpenAI(
+        self.client = openai_sdk().OpenAI(
             api_key=self.api_key,
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
@@ -56,7 +49,7 @@ class OpenAIProvider(BaseProvider):
     def async_client(self):
         """Lazy-load the async client only when needed."""
         if self._async_client is None:
-            self._async_client = openai.AsyncOpenAI(
+            self._async_client = openai_sdk().AsyncOpenAI(
                 api_key=self.api_key,
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,

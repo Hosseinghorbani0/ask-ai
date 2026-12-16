@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import google
 from google.genai.errors import ClientError, ServerError
 
 from ask_ai import AdvancedConfig
@@ -11,7 +12,6 @@ from ask_ai.exceptions import (
     ProviderUnavailableError,
     map_provider_exception,
 )
-from ask_ai.providers import google_provider
 from ask_ai.providers.google_provider import GoogleProvider
 
 MESSAGES = [
@@ -48,7 +48,7 @@ def test_google_provider_uses_google_genai_client_and_configured_timeout(monkeyp
             received.update(kwargs)
 
     monkeypatch.setattr(
-        google_provider,
+        google,
         "genai",
         SimpleNamespace(
             Client=FakeClient,

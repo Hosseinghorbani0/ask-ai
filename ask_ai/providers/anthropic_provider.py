@@ -1,16 +1,11 @@
 import logging
 from collections.abc import AsyncIterator, Iterator
 
-try:
-    import anthropic
-except ImportError:
-    anthropic = None
-
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, ProviderError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_ANTHROPIC_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -18,6 +13,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
+from ._sdk import anthropic_sdk
 
 logger = logging.getLogger("ask_ai")
 
@@ -38,10 +34,7 @@ class AnthropicProvider(BaseProvider):
         if not self.api_key:
             raise APIKeyError("Anthropic API Key is missing. Set ANTHROPIC_API_KEY env var or pass api_key=")
 
-        if anthropic is None:
-            raise ProviderError("Anthropic client library not installed. Run: pip install anthropic")
-
-        self.client = anthropic.Anthropic(
+        self.client = anthropic_sdk().Anthropic(
             api_key=self.api_key,
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
@@ -53,7 +46,7 @@ class AnthropicProvider(BaseProvider):
     def async_client(self):
         """Lazy-load the async client only when needed."""
         if self._async_client is None:
-            self._async_client = anthropic.AsyncAnthropic(
+            self._async_client = anthropic_sdk().AsyncAnthropic(
                 api_key=self.api_key,
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,

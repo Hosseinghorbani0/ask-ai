@@ -1,17 +1,11 @@
 import logging
 from collections.abc import AsyncIterator, Iterator
 
-try:
-    from groq import AsyncGroq, Groq
-except ImportError:
-    Groq = None
-    AsyncGroq = None
-
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, ProviderError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_GROQ_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -20,6 +14,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
+from ._sdk import groq_sdk
 
 logger = logging.getLogger("ask_ai")
 
@@ -33,10 +28,7 @@ class GroqProvider(BaseProvider):
         if not self.api_key:
             raise APIKeyError("Groq API Key is missing. Set GROQ_API_KEY env var or pass api_key=")
 
-        if Groq is None:
-            raise ProviderError("Groq client library not installed. Run: pip install groq")
-
-        self.client = Groq(
+        self.client = groq_sdk().Groq(
             api_key=self.api_key,
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
@@ -48,7 +40,7 @@ class GroqProvider(BaseProvider):
     def async_client(self):
         """Lazy-load the async client only when needed."""
         if self._async_client is None:
-            self._async_client = AsyncGroq(
+            self._async_client = groq_sdk().AsyncGroq(
                 api_key=self.api_key,
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,

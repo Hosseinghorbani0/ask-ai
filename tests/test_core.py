@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import os
 import pkgutil
+import sys
 import threading
 
 import pytest
@@ -548,24 +549,21 @@ def test_text_formatting_options_work_through_public_ask_async(option, source, e
 def test_provider_sdk_clients_disable_internal_retries(monkeypatch):
     from types import SimpleNamespace
 
-    from ask_ai.providers import anthropic_provider, groq_provider, openai_provider
-
     clients = []
 
     def fake_client(*args, **kwargs):
         clients.append(kwargs)
         return object()
 
-    monkeypatch.setattr(openai_provider, "openai", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(
         OpenAI=fake_client,
         AsyncOpenAI=fake_client,
     ))
-    monkeypatch.setattr(anthropic_provider, "anthropic", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(
         Anthropic=fake_client,
         AsyncAnthropic=fake_client,
     ))
-    monkeypatch.setattr(groq_provider, "Groq", fake_client)
-    monkeypatch.setattr(groq_provider, "AsyncGroq", fake_client)
+    monkeypatch.setitem(sys.modules, "groq", SimpleNamespace(Groq=fake_client, AsyncGroq=fake_client))
 
     OpenAI(api_key="test")
     openai_async = OpenAI(api_key="test")
@@ -580,7 +578,7 @@ def test_provider_sdk_clients_disable_internal_retries(monkeypatch):
 
 
 def test_azure_and_openrouter_sdk_clients_disable_internal_retries(monkeypatch):
-    from ask_ai.providers import openrouter_provider
+    import openai
 
     clients = []
 
@@ -588,10 +586,10 @@ def test_azure_and_openrouter_sdk_clients_disable_internal_retries(monkeypatch):
         clients.append(kwargs)
         return object()
 
-    monkeypatch.setattr(openrouter_provider.openai, "OpenAI", fake_client)
-    monkeypatch.setattr(openrouter_provider.openai, "AsyncOpenAI", fake_client)
-    monkeypatch.setattr(openrouter_provider.openai, "AzureOpenAI", fake_client)
-    monkeypatch.setattr(openrouter_provider.openai, "AsyncAzureOpenAI", fake_client)
+    monkeypatch.setattr(openai, "OpenAI", fake_client)
+    monkeypatch.setattr(openai, "AsyncOpenAI", fake_client)
+    monkeypatch.setattr(openai, "AzureOpenAI", fake_client)
+    monkeypatch.setattr(openai, "AsyncAzureOpenAI", fake_client)
 
     azure = Azure(
         api_key="test",
@@ -1371,8 +1369,6 @@ def test_default_async_stream_adapter_closes_sync_source_on_cancellation():
 def test_openai_provider_sync_and_async_context_managers_close_clients(monkeypatch):
     from types import SimpleNamespace
 
-    from ask_ai.providers import openai_provider
-
     closed = []
 
     class SyncClient:
@@ -1389,8 +1385,8 @@ def test_openai_provider_sync_and_async_context_managers_close_clients(monkeypat
         async def close(self):
             closed.append("async")
 
-    monkeypatch.setattr(
-        openai_provider,
+    monkeypatch.setitem(
+        sys.modules,
         "openai",
         SimpleNamespace(OpenAI=SyncClient, AsyncOpenAI=AsyncClient),
     )
@@ -1413,14 +1409,12 @@ def test_openai_provider_sync_and_async_context_managers_close_clients(monkeypat
 def test_openai_async_client_rejects_cross_event_loop_reuse(monkeypatch):
     from types import SimpleNamespace
 
-    from ask_ai.providers import openai_provider
-
     class Client:
         def __init__(self, **kwargs):
             pass
 
-    monkeypatch.setattr(
-        openai_provider,
+    monkeypatch.setitem(
+        sys.modules,
         "openai",
         SimpleNamespace(OpenAI=Client, AsyncOpenAI=Client),
     )

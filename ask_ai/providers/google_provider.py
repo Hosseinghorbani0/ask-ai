@@ -5,16 +5,11 @@ from contextlib import AsyncExitStack, ExitStack, aclosing, closing
 from contextvars import ContextVar
 from typing import Optional
 
-try:
-    from google import genai
-except ImportError:
-    genai = None
-
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
-from ..exceptions import APIKeyError, MediaTypeNotSupportedError, ProviderError, map_provider_exception
+from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_GOOGLE_MODEL
 from ..observability import usage_from_fields
 from ..structured import (
@@ -22,6 +17,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
+from ._sdk import google_sdk
 
 logger = logging.getLogger("ask_ai")
 
@@ -58,9 +54,6 @@ class GoogleProvider(BaseProvider):
         if not self.api_key:
             raise APIKeyError("Google API Key is missing. Set GOOGLE_API_KEY env var or pass api_key=")
 
-        if genai is None:
-            raise ProviderError("Google Gen AI library not installed. Run: pip install google-genai")
-
         self.client = self._create_client(self._timeout_ms(self.config))
         self.model_name = self.model
 
@@ -78,6 +71,7 @@ class GoogleProvider(BaseProvider):
         return max(1, round(float(timeout) * 1000))
 
     def _create_client(self, timeout_ms: int):
+        genai = google_sdk()
         # Pin the public HTTPX client so installing aiohttp cannot bypass our
         # response-close hook or change the SDK's retry and redirect behavior.
         if getattr(genai, "__version__", "").startswith("3."):
@@ -147,7 +141,7 @@ class GoogleProvider(BaseProvider):
             },
         }
         # Newer SDKs can silently request a continuation for truncated text.
-        fields = getattr(getattr(getattr(genai, "types", None), "GenerateContentConfig", None), "model_fields", {})
+        fields = getattr(getattr(getattr(google_sdk(), "types", None), "GenerateContentConfig", None), "model_fields", {})
         if "automatic_continuation" in fields:
             values["automatic_continuation"] = False
         response_model = config.extra.get("response_model")

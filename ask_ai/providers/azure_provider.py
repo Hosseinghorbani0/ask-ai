@@ -1,12 +1,8 @@
 import os
 
-try:
-    import openai
-except ImportError:
-    openai = None
-
 from ..base import BaseProvider
 from ..exceptions import APIKeyError, ProviderError
+from ._sdk import openai_sdk
 from .openai_provider import OpenAIProvider
 
 
@@ -18,9 +14,6 @@ class AzureProvider(OpenAIProvider):
     def __init__(self, api_key: str = None, model: str = None, endpoint: str = None,
                  api_version: str = None, deployment_name: str = None,
                  strict_options: bool = False, **kwargs):
-        if openai is None:
-            raise ProviderError("OpenAI client library not installed. Run: pip install openai")
-
         model = model or deployment_name or os.environ.get("AZURE_OPENAI_DEPLOYMENT_NAME")
         BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)
         if not self.api_key:
@@ -39,7 +32,7 @@ class AzureProvider(OpenAIProvider):
             )
 
         # Initialize sync client
-        self.client = openai.AzureOpenAI(
+        self.client = openai_sdk().AzureOpenAI(
             api_key=self.api_key,
             api_version=self.api_version,
             azure_endpoint=self.endpoint,
@@ -53,7 +46,7 @@ class AzureProvider(OpenAIProvider):
     def async_client(self):
         """Lazy-load the async Azure OpenAI client."""
         if self._async_client is None:
-            self._async_client = openai.AsyncAzureOpenAI(
+            self._async_client = openai_sdk().AsyncAzureOpenAI(
                 api_key=self.api_key,
                 api_version=self.api_version,
                 azure_endpoint=self.endpoint,

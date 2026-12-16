@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -66,8 +67,6 @@ class FakeCompletions:
 
 @pytest.fixture
 def compatible_provider(monkeypatch):
-    from ask_ai.providers import openai_compatible_provider
-
     completions = FakeCompletions()
     clients = []
 
@@ -93,8 +92,8 @@ def compatible_provider(monkeypatch):
         async def close(self):
             pass
 
-    monkeypatch.setattr(
-        openai_compatible_provider,
+    monkeypatch.setitem(
+        sys.modules,
         "openai",
         SimpleNamespace(OpenAI=SyncClient, AsyncOpenAI=AsyncClient),
     )
@@ -130,10 +129,8 @@ def test_generic_compatible_provider_validates_configuration(compatible_provider
 def test_generic_compatible_provider_rejects_bad_configuration(
     monkeypatch, base_url, model, message
 ):
-    from ask_ai.providers import openai_compatible_provider
-
-    monkeypatch.setattr(
-        openai_compatible_provider,
+    monkeypatch.setitem(
+        sys.modules,
         "openai",
         SimpleNamespace(OpenAI=lambda **_kwargs: None),
     )

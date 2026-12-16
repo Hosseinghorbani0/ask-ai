@@ -1,13 +1,9 @@
 
-try:
-    import openai
-except ImportError:
-    openai = None
-
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..exceptions import APIKeyError, MediaSecurityError, ProviderError, map_provider_exception
 from ..model_defaults import DEFAULT_OPENROUTER_MODEL
+from ._sdk import openai_sdk
 from .openai_provider import OpenAIProvider
 
 
@@ -23,15 +19,12 @@ class OpenRouterProvider(OpenAIProvider):
         )
 
     def __init__(self, api_key: str = None, model: str = None, strict_options: bool = False, **kwargs):
-        if openai is None:
-            raise ProviderError("OpenAI client library not installed. Run: pip install openai")
-
         BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)
         if not self.api_key:
             raise APIKeyError("OpenRouter API Key is missing. Set OPENROUTER_API_KEY env var or pass api_key=")
 
         # Sync client with OpenRouter base URL
-        self.client = openai.OpenAI(
+        self.client = openai_sdk().OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=self.api_key,
             timeout=self.config.extra.get("timeout", 30.0),
@@ -44,7 +37,7 @@ class OpenRouterProvider(OpenAIProvider):
     def async_client(self):
         """Lazy-load async client for OpenRouter."""
         if self._async_client is None:
-            self._async_client = openai.AsyncOpenAI(
+            self._async_client = openai_sdk().AsyncOpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=self.api_key,
                 timeout=self.config.extra.get("timeout", 30.0),

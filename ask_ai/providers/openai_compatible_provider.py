@@ -1,19 +1,11 @@
-from types import ModuleType
 from typing import Optional
 from urllib.parse import urlsplit
 
 from ..base import BaseProvider
 from ..capabilities import Capabilities
-from ..exceptions import ProviderError
+from ._sdk import openai_sdk
 from .openai_provider import OpenAIProvider
 
-openai: Optional[ModuleType]
-try:
-    import openai as openai_module
-except ImportError:
-    openai = None
-else:
-    openai = openai_module
 
 class OpenAICompatibleProvider(OpenAIProvider):
     """Provider for servers implementing the OpenAI Chat Completions API."""
@@ -42,9 +34,6 @@ class OpenAICompatibleProvider(OpenAIProvider):
             for key, value in headers.items()
         ):
             raise TypeError("headers must map strings to strings.")
-        if openai is None:
-            raise ProviderError("OpenAI client library not installed. Run: pip install askai-python[openai]")
-
         self.base_url = base_url.rstrip("/")
         self.headers = dict(headers or {})
         BaseProvider.__init__(
@@ -54,7 +43,7 @@ class OpenAICompatibleProvider(OpenAIProvider):
             strict_options=strict_options,
             **kwargs,
         )
-        self.client = openai.OpenAI(
+        self.client = openai_sdk().OpenAI(
             base_url=self.base_url,
             api_key=self.api_key,
             default_headers=self.headers or None,
@@ -76,7 +65,7 @@ class OpenAICompatibleProvider(OpenAIProvider):
     @property
     def async_client(self):
         if self._async_client is None:
-            self._async_client = openai.AsyncOpenAI(
+            self._async_client = openai_sdk().AsyncOpenAI(
                 base_url=self.base_url,
                 api_key=self.api_key,
                 default_headers=self.headers or None,

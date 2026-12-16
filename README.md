@@ -68,7 +68,7 @@ Requests accept text input. AskAI does not execute tools, accept vision input or
 ## Requirements and installation
 
 - Python 3.10+ is required.
-- Core package dependencies are empty. Provider SDKs and media/structured-output libraries are optional extras.
+- The core has no required dependencies. Importing provider classes, running `ask-ai --help` and checking the version do not load vendor SDKs. Each client loads the SDK it needs when you construct it.
 
 Install the base package:
 
