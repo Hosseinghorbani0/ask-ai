@@ -45,7 +45,7 @@ def test_provider_instantiation():
 
     ai = OpenAI(api_key="sk-fake-key-for-testing")
     assert ai.api_key == "sk-fake-key-for-testing"
-    assert ai.model == "gpt-4o"  # Default model check
+    assert ai.model == "gpt-5.4-mini"  # Default model check
 
 
 def test_provider_default_model_migrations():
@@ -87,7 +87,7 @@ def test_release_version_and_requirements_are_aligned():
     pyproject = open("pyproject.toml", encoding="utf-8").read()
     assert f'version = "{ask_ai.__version__}"' in pyproject
     requirements = open("ask_ai/requirements.txt", encoding="utf-8").read()
-    for package in ("openai", "anthropic>=1.0.0", "google-genai", "groq", "Pillow", "httpx"):
+    for package in ("openai>=1.55.3", "anthropic>=1.0.0", "google-genai>=1.47.0", "groq>=0.15.0", "Pillow>=13", "httpx>=0.25.1"):
         assert package in requirements
 
 
@@ -1151,7 +1151,7 @@ def test_total_timeout_bounds_async_retries(monkeypatch):
     assert delays == [2, 3]
 
 
-def test_retry_after_is_honored_and_clamped(monkeypatch):
+def test_retry_after_is_not_shortened_by_local_backoff_cap(monkeypatch):
     delays = []
     calls = []
 
@@ -1174,32 +1174,25 @@ def test_retry_after_is_honored_and_clamped(monkeypatch):
     monkeypatch.setattr("ask_ai.base.random.uniform", lambda _a, _b: 0)
 
     assert RateLimitProvider(api_key="test").ask("hello", retry=2).text == "ok"
-    assert delays == [17, 30]
+    assert delays == [17, 100]
 
 
-def test_openai_async_tool_call_uses_async_media_generation():
-    class Function:
-        name = "generate_image"
-        arguments = '{"prompt": "a cat"}'
-
-    class Message:
-        content = None
-        tool_calls = [type("ToolCall", (), {"function": Function()})()]
-
-    response = type("Completion", (), {"choices": [type("Choice", (), {"message": Message()})()]})()
+def test_openai_async_media_generation_requires_explicit_intent():
     provider = object.__new__(OpenAI)
+    provider.config = AdvancedConfig()
+    provider.model = "text"
+    provider.persona = None
     called = []
 
     async def fake_generate(messages, config):
-        called.append(messages[-1]["content"])
-        return type("Response", (), {"media": True})()
+        called.append((messages[-1]["content"], config.extra["media_model"]))
+        return ask_ai.Response("image", media=ask_ai.ImageObject(b"\x89PNG\r\n\x1a\n"))
 
     provider._generate_image_async = fake_generate
 
-    result = asyncio.run(provider._process_chat_response_async(response, [], AdvancedConfig()))
-
-    assert called == ["a cat"]
-    assert result.media is True
+    result = asyncio.run(provider.ask_async("a cat", output_type="image", media_model="image"))
+    assert called == [("a cat", "image")]
+    assert result.media.type == "image"
 
 
 def test_cli_does_not_retry_streaming_failure_as_non_streaming(monkeypatch):

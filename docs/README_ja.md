@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic と jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # 安全なメディアダウンロード
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ python -m pip install "askai-python[all]"
 
 | プロバイダー | Import | extra | 環境変数 | 既定モデル |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment の指定が必要 |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | OpenAI 互換 | `OpenAICompatibleProvider` | `openai` | なし（任意） | 作成時に必須 |
 
-Azure では `AZURE_OPENAI_ENDPOINT` も必要です。deployment は `model=` または `AZURE_OPENAI_DEPLOYMENT_NAME` で指定します。`AZURE_OPENAI_API_VERSION` の既定値は `2024-06-01` です。互換プロバイダーには絶対 HTTP(S) URL の `base_url` とモデルが必要で、ローカル接続では `api_key` を省略できます。
+Azure では `AZURE_OPENAI_ENDPOINT` も必要です。deployment は `model=` または `AZURE_OPENAI_DEPLOYMENT_NAME` で指定します。`AZURE_OPENAI_API_VERSION` の既定値は `2024-10-21` です。互換プロバイダーには絶対 HTTP(S) URL の `base_url` とモデルが必要で、ローカル接続では `api_key` を省略できます。
 
 `capabilities()` はテキスト、ストリーミング、非同期ストリーミング、構造化出力、ツール呼び出し、画像/音声生成、vision の宣言上の対応状況を返します。特定のモデルやアカウントで利用できる保証ではありません。ツール呼び出しの実行と vision 入力は、共通リクエスト機能として公開されていません。
 
@@ -125,7 +125,7 @@ print(response.text)
 
 ## リトライ、フォールバック、ルーティング
 
-一時的な再試行可能エラーでは、既定で2回リトライします（最大3試行）。無効なリクエストや認証エラーは再試行されません。`Retry-After` は最大30秒で適用されます。`timeout` は個々の呼び出しを制限し、`total_timeout` はリトライとフォールバックで共有する絶対期限です。async 呼び出しはキャンセルで制限されます。sync 呼び出しではブロッキング中断ができないためベストエフォートであり、制御が戻った時点で期限を確認します。
+一時的な障害では既定で2回再試行します。ローカルの待機上限は30秒ですが、より長い `Retry-After` を優先します。`timeout` は各呼び出し、`total_timeout` は処理全体に適用されます。同期処理では呼び出しから戻った時点でも期限を確認します。
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-フォールバックは再試行可能なプロバイダーエラーの場合のみ次へ進みます。`providers` を指定した場合、既定の総呼び出し予算は `len(providers) + retry` です。`max_attempts` はこの上限を減らすもので、`providers`/`fallback` と併用する場合のみ有効です。`Router` はポリシーに基づく選択と全体の `max_attempts` 上限を提供します。リトライやフォールバックは追加料金を発生させることがあります。チャンクを返した後のストリームは再試行されません。
+`max_attempts=1` では生成リクエストは最大1回です。再試行、プロバイダー切り替え、スキーマなしの再送、検証後の再生成に共通の上限が適用されます。テキストのフォールバック時の既定値は `len(providers) + retry` です。`Router` は独自の上限を適用します。出力開始後は再試行しません。
 
 ## 構造化出力
 
@@ -168,7 +168,7 @@ for chunk in client.ask_stream("Write a short greeting."):
 
 ## メディア生成と安全なダウンロード
 
-一部のプロバイダーは `output_type="image"` または `"audio"` による生成に対応します。利用可否はプロバイダーとモデルによって異なります。現在のリクエスト API は vision 用画像入力を受け付けません。
+OpenAI と Azure で画像や音声を生成するには `output_type` と `media_model` を指定します。OpenRouter では画像モデルを明示します。テキスト要求でメディアを自動生成することはありません。画像入力には未対応です。
 
 安全なメディアダウンロードには `httpx` extra が必要です。既定では HTTPS を必須とし、リダイレクトと非公開 DNS アドレスを拒否し、25 MiB と30秒の上限を適用します。MIME タイプやホストを制限できます。
 

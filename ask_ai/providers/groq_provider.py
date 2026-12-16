@@ -7,7 +7,7 @@ except ImportError:
     Groq = None
     AsyncGroq = None
 
-from ..base import BaseProvider, Response
+from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
@@ -41,6 +41,7 @@ class GroqProvider(BaseProvider):
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
         )
+        self._disable_redirects(self.client)
         self._async_client = None
 
     @property
@@ -52,6 +53,7 @@ class GroqProvider(BaseProvider):
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,
             )
+            self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
 
@@ -60,10 +62,6 @@ class GroqProvider(BaseProvider):
 
     def _get_default_model(self):
         return DEFAULT_GROQ_MODEL
-
-    def _get_media_tools(self):
-        # Groq doesn't support media generation, disable tools
-        return []
 
     # ─── Helpers ───────────────────────────────────────────
 
@@ -111,6 +109,7 @@ class GroqProvider(BaseProvider):
                     self.client.chat.completions.create,
                     kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = self.client.chat.completions.create(**kwargs)
@@ -147,7 +146,6 @@ class GroqProvider(BaseProvider):
         try:
             kwargs = self._build_chat_kwargs(messages, config)
             kwargs["stream"] = True
-            kwargs["stream_options"] = {"include_usage": True}
             stream = self.client.chat.completions.create(**kwargs)
             index = 0
             try:
@@ -156,7 +154,7 @@ class GroqProvider(BaseProvider):
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
                     usage = usage_from_fields(
-                        getattr(chunk, "usage", None),
+                        getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None),
                         "prompt_tokens",
                         "completion_tokens",
                         "total_tokens",
@@ -186,6 +184,7 @@ class GroqProvider(BaseProvider):
                     self.async_client.chat.completions.create,
                     kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = await self.async_client.chat.completions.create(**kwargs)
@@ -213,9 +212,7 @@ class GroqProvider(BaseProvider):
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield chunk.choices[0].delta.content
             finally:
-                close = getattr(stream, "aclose", None)
-                if callable(close):
-                    await close()
+                await close_async_resource(stream)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e
 
@@ -224,7 +221,6 @@ class GroqProvider(BaseProvider):
         try:
             kwargs = self._build_chat_kwargs(messages, config)
             kwargs["stream"] = True
-            kwargs["stream_options"] = {"include_usage": True}
             stream = await self.async_client.chat.completions.create(**kwargs)
             index = 0
             try:
@@ -233,7 +229,7 @@ class GroqProvider(BaseProvider):
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
                     usage = usage_from_fields(
-                        getattr(chunk, "usage", None),
+                        getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None),
                         "prompt_tokens",
                         "completion_tokens",
                         "total_tokens",
@@ -241,8 +237,6 @@ class GroqProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                close = getattr(stream, "aclose", None)
-                if callable(close):
-                    await close()
+                await close_async_resource(stream)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e

@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic وjsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # التنزيل الآمن للوسائط
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ python -m pip install "askai-python[all]"
 
 | المزوّد | الاستيراد | الإضافة | متغير البيئة | النموذج الافتراضي |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | يلزم تحديد deployment |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | متوافق مع OpenAI | `OpenAICompatibleProvider` | `openai` | لا يوجد (اختياري) | مطلوب عند الإنشاء |
 
-يتطلب Azure أيضًا `AZURE_OPENAI_ENDPOINT`. يمكن تمرير deployment عبر `model=` أو `AZURE_OPENAI_DEPLOYMENT_NAME`. القيمة الافتراضية لـ `AZURE_OPENAI_API_VERSION` هي `2024-06-01`. يحتاج المزوّد المتوافق إلى `base_url` مطلق من HTTP(S) ونموذج؛ ويمكن حذف `api_key` عند استخدام نقطة نهاية محلية.
+يتطلب Azure أيضًا `AZURE_OPENAI_ENDPOINT`. يمكن تمرير deployment عبر `model=` أو `AZURE_OPENAI_DEPLOYMENT_NAME`. القيمة الافتراضية لـ `AZURE_OPENAI_API_VERSION` هي `2024-10-21`. يحتاج المزوّد المتوافق إلى `base_url` مطلق من HTTP(S) ونموذج؛ ويمكن حذف `api_key` عند استخدام نقطة نهاية محلية.
 
 تعرض `capabilities()` الدعم المعلن للنص والبث والبث غير المتزامن والمخرجات المنظّمة واستدعاءات الأدوات وإنشاء الصور/الصوت والرؤية. لا يضمن ذلك توافر الميزة لنموذج أو حساب معين. تنفيذ الأدوات وإدخال الصور للرؤية ليسا ميزتين عامتين للطلبات.
 
@@ -125,7 +125,7 @@ print(response.text)
 
 ## إعادة المحاولة والبدائل والتوجيه
 
-تُعاد المحاولة افتراضيًا مرتين عند الأعطال العابرة القابلة لإعادة المحاولة (حتى ثلاث محاولات). لا تُعاد أخطاء الطلبات غير الصالحة أو المصادقة. يُحترم `Retry-After` بحد أقصى 30 ثانية. يقيّد `timeout` استدعاءً واحدًا؛ ويمثل `total_timeout` مهلة مطلقة مشتركة للمحاولات والبدائل. عمليات async محدودة بالإلغاء؛ أما sync فلا يمكنها مقاطعة استدعاء مزوّد حاجب، لذا يُتحقق من انتهاء المهلة عند عودة التحكم.
+تُعاد المحاولة مرتين افتراضيًا عند الأعطال المؤقتة. سقف الانتظار المحلي 30 ثانية، وتُحترم مدة `Retry-After` الأطول. يخص `timeout` طلبًا واحدًا ويشمل `total_timeout` العملية بأكملها. يُفحص الموعد النهائي بعد عودة الاستدعاء المتزامن.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-لا ينتقل التسلسل إلى المزوّد التالي إلا عند خطأ قابل لإعادة المحاولة. مع `providers`، تكون ميزانية الاستدعاءات الافتراضية الإجمالية `len(providers) + retry`؛ ويقلل `max_attempts` هذا الحد ولا يُستخدم إلا مع `providers`/`fallback`. يوفّر `Router` اختيارًا قائمًا على السياسات وميزانية إجمالية عبر `max_attempts`. قد تؤدي المحاولات الإضافية إلى تكلفة إضافية. لا يعاد تشغيل البث بعد إصدار أجزاء منه.
+يحدد `max_attempts=1` طلب توليد واحدًا. تشترك المحاولات وتبديل المزوّد وإعادة الإرسال دون مخطط وتصحيح الإجابة في الحد نفسه. الحد الافتراضي للنص مع البدائل هو `len(providers) + retry`. يطبق `Router` حدّه الخاص. لا تُعاد المحاولة بعد بدء الإخراج.
 
 ## المخرجات المنظّمة
 
@@ -168,7 +168,7 @@ for chunk in client.ask_stream("Write a short greeting."):
 
 ## إنشاء الوسائط والتنزيل الآمن
 
-تنفّذ بعض المزوّدات إنشاء الصور أو الصوت عبر `output_type="image"` أو `"audio"`؛ ويعتمد ذلك على المزوّد والنموذج. لا تقبل واجهة الطلب الحالية صورًا كمدخل للرؤية.
+تتطلب الوسائط في OpenAI وAzure تحديد `output_type` و`media_model`. يتطلب إنشاء الصور في OpenRouter نموذج صور صريحًا. طلب النص لا يولّد وسائط تلقائيًا. إدخال الصور غير مدعوم.
 
 يتطلب تنزيل الوسائط الآمن إضافة `httpx`. افتراضيًا، يُشترط HTTPS وتُرفض عمليات إعادة التوجيه وعناوين DNS غير العامة، ويُطبّق حد 25 MiB ومهلة 30 ثانية. يمكن تقييد أنواع MIME والمضيفين.
 

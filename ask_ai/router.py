@@ -1,11 +1,14 @@
 import math
 import time
 from collections.abc import Iterable
+from contextlib import aclosing
 from dataclasses import fields
 from typing import Any, Optional
 
+from ._budget import RequestBudget, count
 from .base import BaseProvider
 from .capabilities import Capabilities
+from .config import expand_options
 from .exceptions import ProviderError, ProviderTimeoutError, safe_provider_error_label
 
 
@@ -63,7 +66,8 @@ class Router:
         return BaseProvider._is_retryable_error(object(), error)
 
     def _request_plan(self, kwargs: dict[str, Any]):
-        call_kwargs = dict(kwargs)
+        call_kwargs = expand_options(kwargs)
+        parent = call_kwargs.pop("_budget", None)
         total_timeout = call_kwargs.get("total_timeout")
         if total_timeout is None:
             deadline = None
@@ -73,7 +77,13 @@ class Router:
                 raise ValueError("total_timeout must be a finite positive number.")
             deadline = time.monotonic() + total_timeout
         call_kwargs["retry"] = 0
-        return self._ordered()[: self.max_attempts], call_kwargs, deadline
+        requested = call_kwargs.pop("max_attempts", None)
+        limit = self.max_attempts
+        if requested is not None:
+            limit = min(limit, count(requested, "max_attempts", 1))
+        if limit:
+            call_kwargs["_budget"] = RequestBudget(limit, parent)
+        return self._ordered()[:limit], call_kwargs, deadline
 
     @staticmethod
     def _kwargs_for_attempt(kwargs: dict[str, Any], deadline: Optional[float]) -> dict[str, Any]:
@@ -89,10 +99,12 @@ class Router:
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)
         for provider in providers:
+            if not call_kwargs["_budget"].available:
+                break
             try:
                 response = provider.ask(
                     query,
-                    **self._kwargs_for_attempt(call_kwargs, deadline),
+                    **BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline)),
                 )
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderTimeoutError("Total router request deadline exceeded.")
@@ -111,10 +123,12 @@ class Router:
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)
         for provider in providers:
+            if not call_kwargs["_budget"].available:
+                break
             try:
                 response = await provider.ask_async(
                     query,
-                    **self._kwargs_for_attempt(call_kwargs, deadline),
+                    **BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline)),
                 )
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderTimeoutError("Total router request deadline exceeded.")
@@ -133,11 +147,13 @@ class Router:
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)
         for provider in providers:
+            if not call_kwargs["_budget"].available:
+                break
             emitted = False
             try:
                 for chunk in provider.ask_stream(
                     query,
-                    **self._kwargs_for_attempt(call_kwargs, deadline),
+                    **BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline)),
                 ):
                     if deadline is not None and time.monotonic() >= deadline:
                         raise ProviderTimeoutError("Total router request deadline exceeded.")
@@ -160,16 +176,19 @@ class Router:
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)
         for provider in providers:
+            if not call_kwargs["_budget"].available:
+                break
             emitted = False
             try:
-                async for chunk in provider.ask_stream_async(
+                async with aclosing(provider.ask_stream_async(
                     query,
-                    **self._kwargs_for_attempt(call_kwargs, deadline),
-                ):
-                    if deadline is not None and time.monotonic() >= deadline:
-                        raise ProviderTimeoutError("Total router request deadline exceeded.")
-                    emitted = True
-                    yield chunk
+                    **BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline)),
+                )) as stream:
+                    async for chunk in stream:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise ProviderTimeoutError("Total router request deadline exceeded.")
+                        emitted = True
+                        yield chunk
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderTimeoutError("Total router request deadline exceeded.")
                 return

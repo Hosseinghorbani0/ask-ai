@@ -1,0 +1,681 @@
+"""Exercise the installed SDKs (including serialization and SSE parsing) without network I/O."""
+
+import asyncio
+import importlib
+import json
+import socket
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+
+from ask_ai import (
+    Anthropic,
+    Azure,
+    Completed,
+    Google,
+    Groq,
+    Observability,
+    OpenAI,
+    OpenAICompatibleProvider,
+    OpenRouter,
+    TextDelta,
+    UsageUpdate,
+)
+
+PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google]
+
+
+def client_for(kind, **kwargs):
+    if kind is Azure:
+        kwargs.update(endpoint="https://azure.example.test", deployment_name="fixture")
+    if kind is OpenAICompatibleProvider:
+        kwargs.update(base_url="https://local.example.test/v1", model="fixture")
+    return kind(api_key="offline-test", **kwargs)
+
+
+def sse(item):
+    return f"data: {json.dumps(item)}\n\n".encode()
+
+
+def payload(kind, streaming, content):
+    if kind is Google:
+
+        def google_chunk(value):
+            return {
+                "candidates": [{"content": {"role": "model", "parts": [{"text": value}]}}],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "totalTokenCount": 5},
+            }
+
+        if streaming:
+            return [sse(google_chunk("A")), sse(google_chunk("B"))]
+        return google_chunk(content)
+    if kind is Anthropic:
+        start = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "fixture",
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+            "content": [],
+        }
+        if not streaming:
+            return {**start, "content": [{"type": "text", "text": content}]}
+        events = [
+            {"type": "message_start", "message": start},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            *[{"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": s}} for s in "AB"],
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 2},
+            },
+            {"type": "message_stop"},
+        ]
+        return [b"event: " + event["type"].encode() + b"\n" + sse(event) for event in events]
+    usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    base = {"id": "chatcmpl-1", "model": "fixture", "created": 1}
+    if not streaming:
+        return {
+            **base,
+            "object": "chat.completion",
+            "usage": usage,
+            "choices": [{"message": {"role": "assistant", "content": content}, "index": 0, "finish_reason": "stop"}],
+        }
+    chunk = {**base, "object": "chat.completion.chunk"}
+    chunks = [{**chunk, "choices": [{"index": 0, "delta": {"content": s}}]} for s in "AB"]
+    if kind is Groq:
+        chunks[-1]["x_groq"] = {"usage": usage}
+    else:
+        chunks.append({**chunk, "choices": [], "usage": usage})
+    return [sse(item) for item in chunks] + [b"data: [DONE]\n\n"]
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    # Real proxy settings must not affect an in-process MockTransport (in
+    # particular older HTTPX versions do not understand socks5h).
+    for variable in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(variable, raising=False)
+        monkeypatch.delenv(variable.lower(), raising=False)
+    state = SimpleNamespace(requests=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI)
+
+    def reject_network(*args, **kwargs):
+        pytest.fail("Unexpected external network request")
+
+    monkeypatch.setattr(socket.socket, "connect", reject_network)
+
+    def install(http):
+        class Body(http.SyncByteStream, http.AsyncByteStream):
+            def __init__(self, frames):
+                self.frames = frames
+
+            def __iter__(self):
+                yield from self.frames
+
+            async def __aiter__(self):
+                for i, part in enumerate(self.frames):
+                    if i and state.block:
+                        state.waiting.set()
+                        await asyncio.Event().wait()
+                    yield part
+
+            def close(self):
+                state.closed += 1
+                if hasattr(state, "released"):
+                    state.released.set()
+
+            async def aclose(self):
+                self.close()
+
+        def handle(request):
+            data = json.loads(request.content)
+            state.requests.append((request.url.path, data))
+            if state.replies:
+                status, headers, body = state.replies.pop(0)
+                if isinstance(body, bytes):
+                    return http.Response(status, headers=headers, content=body)
+                return http.Response(status, headers=headers, json=body)
+            stream = data.get("stream") or "streamGenerateContent" in request.url.path
+            result = payload(state.kind, stream, state.content)
+            if stream:
+                return http.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Body(result))
+            return http.Response(200, json=result)
+
+        transport = http.MockTransport(handle)
+        for cls in (http.Client, http.AsyncClient):
+            monkeypatch.setattr(cls, "_transport_for_url", lambda self, url: transport)
+
+    for module in ("httpx", "httpx2"):
+        try:
+            http = importlib.import_module(module)
+        except ModuleNotFoundError:
+            continue
+        install(http)
+    return state
+
+
+@pytest.mark.parametrize("kind", PROVIDERS)
+@pytest.mark.parametrize(
+    "operation", ["ask", "ask_async", "ask_stream", "ask_stream_async", "ask_stream_events", "ask_stream_events_async"]
+)
+def test_sdk_contract(kind, operation, wire):
+    wire.kind = kind
+
+    async def run():
+        async with client_for(kind) as provider:
+            method = getattr(provider, operation)
+            result = method("hello", max_tokens=20, retry=0)
+            if "stream" not in operation:
+                answer = await result if operation.endswith("_async") else result
+                assert answer.text == "AB"
+                assert answer.metadata.usage.total_tokens == 5
+            else:
+                items = [x async for x in result] if operation.endswith("_async") else list(result)
+                if "events" in operation:
+                    assert isinstance(items[-1], Completed), items
+                    assert items[-1].response.text == "AB"
+                    assert [x.text for x in items if isinstance(x, TextDelta)] == ["A", "B"]
+                    assert any(isinstance(x, UsageUpdate) and x.total_tokens == 5 for x in items)
+                else:
+                    assert items == ["A", "B"]
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+    path, data = wire.requests[0]
+    assert "tools" not in data
+    if kind is Groq:
+        assert "stream_options" not in data
+    if kind is Azure:
+        assert "/deployments/fixture/" in path
+
+
+@pytest.mark.parametrize("kind", [Groq, Google])
+@pytest.mark.parametrize("events", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_sdk_incremental_cleanup(kind, events, cancel, wire):
+    wire.kind, wire.block = kind, True
+
+    async def run():
+        wire.waiting, wire.released = asyncio.Event(), asyncio.Event()
+        async with client_for(kind) as ai:
+            method = ai.ask_stream_events_async if events else ai.ask_stream_async
+            stream = method("hello", retry=0)
+            chunk = await asyncio.wait_for(anext(stream), 3)
+            assert chunk == (TextDelta("A", 0) if events else "A")
+            if cancel:
+
+                async def drain():
+                    async for _ in stream:
+                        pass
+
+                task = asyncio.create_task(drain())
+                await asyncio.wait_for(wire.waiting.wait(), 3)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            await stream.aclose()
+            await asyncio.wait_for(wire.released.wait(), 2)
+            assert wire.closed == 1
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [Azure, OpenRouter])
+def test_actual_constructor_observability(kind, wire):
+    seen = []
+    with client_for(kind, persona="test").use(Observability(on_event=seen.append)) as ai:
+        answer = ai.ask("hello")
+        assert seen[0]["metadata"] == answer.metadata
+        assert answer.metadata.model == ai.model
+    assert wire.requests[0][1]["messages"][0]["content"] == "test"
+
+
+@dataclass
+class Answer:
+    value: int
+
+
+@pytest.mark.parametrize("kind", PROVIDERS)
+def test_sdk_structured(kind, wire):
+    wire.kind, wire.content = kind, '{"value":1}'
+    with client_for(kind) as provider:
+        answer = provider.ask("hello", response_model=Answer, retry=0)
+        assert answer.parsed == Answer(1)
+        assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [Groq, Google])
+@pytest.mark.parametrize("events", [False, True])
+def test_sdk_sync_early_close(kind, events, wire):
+    wire.kind = kind
+    with client_for(kind) as ai:
+        method = ai.ask_stream_events if events else ai.ask_stream
+        stream = method("hello", retry=0)
+        assert next(stream) == (TextDelta("A", 0) if events else "A")
+        stream.close()
+        assert wire.closed == 1
+
+
+@pytest.mark.parametrize("mode", ["direct", "session", "fallback", "router"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("reason", ["schema", "validation", "network"])
+def test_one_attempt_is_one_http_request(wire, monkeypatch, mode, asynchronous, reason):
+    from ask_ai import ProviderError, Router, StructuredValidationError
+
+    wire.content = "invalid"
+    if reason != "validation":
+        status = 400 if reason == "schema" else 503
+        wire.replies.append((status, {}, {"error": {"message": "response_format is not supported"}}))
+
+    async def run():
+        async with client_for(OpenAI) as ai, client_for(Groq) as other:
+            options = dict(max_attempts=1, retry=2, validation_retries=2, response_model=Answer)
+            target = ai
+            if mode == "session":
+                target = ai.session()
+            if mode == "fallback":
+                options["providers"] = [ai, other]
+            if mode == "router":
+                target = Router([ai, other], max_attempts=2)
+            with pytest.raises(StructuredValidationError if reason == "validation" else ProviderError):
+                if asynchronous:
+                    await target.ask_async("extract", **options)
+                else:
+                    target.ask("extract", **options)
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("router", [False, True])
+def test_schema_then_failure_cannot_replenish_budget(wire, router):
+    from ask_ai import ProviderError, Router
+
+    wire.replies = [
+        (400, {}, {"error": {"message": "response_format is not supported"}}),
+        (503, {}, {"error": {"message": "temporarily unavailable"}}),
+    ]
+    with client_for(OpenAI) as first, client_for(OpenAI) as second:
+        options = dict(response_model=Answer, validation_retries=2, retry=0, max_attempts=2)
+        with pytest.raises(ProviderError):
+            if router:
+                Router([first, second], max_attempts=2).ask("hello", **options)
+            else:
+                first.ask("hello", providers=[first, second], **options)
+    assert len(wire.requests) == 2
+    assert "response_format" in wire.requests[0][1]
+    assert "response_format" not in wire.requests[1][1]
+
+
+@pytest.mark.parametrize(
+    "operation", ["ask", "ask_async", "ask_stream", "ask_stream_async", "ask_stream_events", "ask_stream_events_async"]
+)
+@pytest.mark.parametrize("status", [429, 503])
+def test_sdk_retry_after(wire, monkeypatch, operation, status):
+    delays = []
+
+    async def record(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("ask_ai.base.time.sleep", delays.append)
+    monkeypatch.setattr("ask_ai.base.asyncio.sleep", record)
+    wire.replies.append((status, {"Retry-After": "12"}, {"error": {"message": "retry later"}}))
+
+    async def run():
+        async with client_for(OpenAI) as ai:
+            result = getattr(ai, operation)("hello", retry=1)
+            if "stream" in operation:
+                items = [x async for x in result] if operation.endswith("_async") else list(result)
+                assert items
+            elif operation.endswith("_async"):
+                await result
+
+    asyncio.run(run())
+    assert delays == [12]
+    assert len(wire.requests) == 2
+
+
+def test_config_precedence_and_round_trip(wire):
+    from ask_ai import AdvancedConfig
+
+    wire.content = '{"value":42}'
+    config = AdvancedConfig(retry=0, response_model=Answer, system="constructor")
+    assert AdvancedConfig.from_dict(config.to_dict()).extra == config.extra
+    with client_for(OpenAI, response_model=Answer, system="constructor", max_tokens=1) as ai:
+        ai.advanced(system="global", max_tokens=2, strict_options=True)
+        assert ai.ask("hello").parsed == Answer(42)
+        session = ai.session(prompt="session", max_tokens=3)
+        assert session.ask("hello").parsed == Answer(42)
+        assert session.ask("hello", system="request", max_tokens=4, response_model=None).response_model is None
+        with pytest.raises(ValueError, match="Unknown option"):
+            ai.ask("hello", max_tokes=3)
+    for (_, data), source, limit in zip(wire.requests, ["global", "session", "request"], [2, 3, 4], strict=True):
+        assert data["messages"][0]["content"].startswith(source)
+        assert data.get("max_completion_tokens", data.get("max_tokens")) == limit
+
+
+def test_streaming_rejects_structured_before_dispatch(wire):
+    with client_for(OpenAI, response_model=Answer) as ai:
+        for stream in [ai.ask_stream, ai.ask_stream_events, ai.session().ask_stream]:
+            with pytest.raises(NotImplementedError, match="not supported"):
+                list(stream("hello"))
+    assert not wire.requests
+
+
+def test_no_automatic_replay_on_redirect(wire):
+    from ask_ai import ProviderError
+
+    wire.replies.append((307, {"location": "https://api.openai.com/v1/replay"}, {}))
+    with client_for(OpenAI) as ai, pytest.raises(ProviderError):
+        ai.ask("hello", retry=0)
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [OpenAI, Azure, OpenRouter])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_explicit_media_model_base64(kind, asynchronous, wire):
+    wire.replies.append((200, {}, {"created": 1, "data": [{"b64_json": "iVBORw0KGgo="}]}))
+
+    async def run():
+        async with client_for(kind) as ai:
+            options = {"output_type": "image", "media_model": "image-fixture", "retry": 0}
+            result = await ai.ask_async("draw", **options) if asynchronous else ai.ask("draw", **options)
+            assert result.media.bytes == b"\x89PNG\r\n\x1a\n"
+            assert result.metadata.model == "image-fixture"
+            assert result.metadata.usage is None
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+    assert wire.requests[0][1]["model"] == "image-fixture"
+
+
+@pytest.mark.parametrize("kind, output", [(OpenAI, "image"), (Azure, "audio"), (OpenRouter, "image")])
+def test_no_implicit_media_model(kind, output, wire):
+    with client_for(kind) as ai, pytest.raises(ValueError, match="media_model"):
+        ai.ask("hello", output_type=output, retry=0)
+    assert not wire.requests
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("tool", ["generate_image", "generate_speech"])
+def test_unsolicited_tool_never_dispatches(asynchronous, tool, wire):
+    body = payload(OpenAI, False, "text only")
+    body["choices"][0]["message"]["tool_calls"] = [
+        {"type": "function", "id": "id", "function": {"name": tool, "arguments": '{"text":"hi","prompt":"hi"}'}}
+    ]
+    wire.replies.append((200, {}, body))
+
+    async def run():
+        async with client_for(OpenAI) as ai:
+            answer = await ai.ask_async("say hi", retry=0) if asynchronous else ai.ask("say hi", retry=0)
+            assert answer.text == "text only"
+            assert answer.media is None
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+def test_cli_keeps_existing_file(tmp_path, monkeypatch):
+    from ask_ai import ImageObject, Response, cli
+
+    class Local:
+        def ask(self, *args, **kwargs):
+            return Response("", media=ImageObject(b"\x89PNG\r\n\x1a\n"))
+
+    monkeypatch.setattr(cli, "PROVIDER_MAP", {"openai": Local})
+    monkeypatch.setattr("sys.argv", ["ask-ai", "hello"])
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "output.png"
+    output.write_bytes(b"my data")
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 1
+    assert output.read_bytes() == b"my data"
+
+
+@pytest.mark.parametrize("kind", [OpenAI, Azure, Groq, OpenRouter, Anthropic, Google])
+def test_retry_hint_cannot_cross_deadline(kind, wire, monkeypatch):
+    from ask_ai import ProviderTimeoutError
+
+    wire.kind = kind
+    delays = []
+    monkeypatch.setattr("ask_ai.base.time.sleep", delays.append)
+    wire.replies.append(
+        (429, {"Retry-After": "120"}, {"error": {"message": "limited", "code": 429, "status": "RESOURCE_EXHAUSTED"}})
+    )
+    with client_for(kind) as ai, pytest.raises(ProviderTimeoutError) as caught:
+        ai.ask("hello", retry=1, total_timeout=20)
+    assert len(wire.requests) == 1
+    assert sum(delays) <= 20
+    assert str(caught.value.__cause__.retry_after) == "120"
+
+
+def test_advanced_config_in_all_layers(wire):
+    from ask_ai import AdvancedConfig, Router
+
+    wire.content = '{"value":9}'
+    settings = AdvancedConfig(system_message="defaults", response_model=Answer, max_attempts=1, retry=0)
+    with client_for(OpenAI, config=settings, strict_options=True) as ai:
+        assert ai.ask("hello").parsed == Answer(9)
+        ai.advanced(config=AdvancedConfig(system="updated"))
+        assert ai.ask("hello").parsed == Answer(9)
+        session = ai.session(config=AdvancedConfig(prompt="session"))
+        assert session.ask("hello").parsed == Answer(9)
+        assert session.ask("hello", config=settings, system="inline").parsed == Answer(9)
+        assert Router([ai]).ask("hello", config=settings).parsed == Answer(9)
+    prompts = [data["messages"][0]["content"].splitlines()[0] for _, data in wire.requests]
+    assert prompts == ["defaults", "updated", "session", "inline", "defaults"]
+    assert settings.system_message == "defaults"
+
+
+def test_nested_router_shares_parent_cap(wire):
+    from ask_ai import ProviderError, Router
+
+    wire.replies.append((503, {}, {"error": {"message": "offline"}}))
+    with client_for(OpenAI) as ai, client_for(OpenAI) as other:
+        with pytest.raises(ProviderError):
+            ai.ask("hello", providers=[Router([ai, other])], max_attempts=1)
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("schema", [{"type": "invalid"}, {"$ref": "https://example.test/schema"}, object()])
+def test_schema_configuration_error_never_dispatches(wire, schema):
+    from ask_ai import StructuredValidationError
+
+    with client_for(OpenAI) as ai, pytest.raises(StructuredValidationError):
+        ai.ask("hello", response_model=schema, validation_retries=2)
+    assert not wire.requests
+
+
+@pytest.mark.parametrize("method", ["ask_stream", "ask_stream_events", "ask_stream_async", "ask_stream_events_async"])
+def test_stream_one_request_limit(wire, method):
+    from ask_ai import Error, ProviderRateLimitError
+
+    wire.replies.append((429, {"Retry-After": "30"}, {"error": {"message": "limited"}}))
+
+    async def run():
+        async with client_for(OpenAI) as provider:
+            stream = getattr(provider, method)("hi", max_attempts=1, retry=3)
+
+            async def collect():
+                return [x async for x in stream] if method.endswith("async") else list(stream)
+
+            if "events" in method:
+                items = await collect()
+                assert len(items) == 1 and isinstance(items[0], Error)
+                assert isinstance(items[0].error, ProviderRateLimitError)
+            else:
+                with pytest.raises(ProviderRateLimitError):
+                    await collect()
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_explicit_speech_bytes(wire, asynchronous):
+    wire.replies.append((200, {"Content-Type": "audio/mpeg"}, b"ID3\x04fixture"))
+
+    async def run():
+        async with client_for(OpenAI, output_type="audio", media_model="speech-fixture") as ai:
+            reply = await ai.ask_async("speak") if asynchronous else ai.ask("speak")
+            assert reply.media.bytes == b"ID3\x04fixture"
+            assert reply.metadata.model == "speech-fixture"
+            assert reply.metadata.usage is None
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+    assert wire.requests[0][0].endswith("/audio/speech")
+
+
+def test_cli_explicit_media_exclusive_write(tmp_path, monkeypatch, wire):
+    from ask_ai import cli
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    output = tmp_path / "new.png"
+    wire.replies.append((200, {}, {"created": 1, "data": [{"b64_json": "iVBORw0KGgo="}]}))
+    monkeypatch.setattr(
+        "sys.argv", ["ask-ai", "draw", "--output-type", "image", "--media-model", "fixture", "--output", str(output)]
+    )
+    cli.main()
+    assert output.read_bytes() == b"\x89PNG\r\n\x1a\n"
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert len(wire.requests) == 1
+
+
+def test_anthropic_multiple_content_blocks(wire):
+    body = payload(Anthropic, False, "A")
+    body["content"] = [
+        {"type": "thinking", "thinking": "omit", "signature": "sig"},
+        *body["content"],
+        {"type": "text", "text": "B"},
+    ]
+    wire.replies.append((200, {}, body))
+    with client_for(Anthropic) as provider:
+        assert provider.ask("hello").text == "AB"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("kind", [OpenAI, OpenRouter])
+def test_download_timeout_never_replays_generation(kind, asynchronous, wire, monkeypatch):
+    from ask_ai import MediaSecurityError
+
+    def fail_download(*args):
+        raise MediaSecurityError("media download timeout")
+
+    async def fail_async(*args):
+        fail_download()
+
+    async def no_wait(*args):
+        pass
+
+    monkeypatch.setattr("ask_ai.providers.openai_provider._download_bytes", fail_download)
+    monkeypatch.setattr("ask_ai.providers.openai_provider._download_bytes_async", fail_async)
+    monkeypatch.setattr("ask_ai.base.time.sleep", lambda _: None)
+    monkeypatch.setattr("ask_ai.base.asyncio.sleep", no_wait)
+    wire.replies.extend([(200, {}, {"created": 1, "data": [{"url": "https://cdn.example.test/asset.png"}]})] * 2)
+
+    async def run():
+        async with client_for(kind) as ai, client_for(kind) as second:
+            opts = dict(output_type="image", media_model="fixture", providers=[ai, second], retry=1)
+            with pytest.raises(MediaSecurityError):
+                if asynchronous:
+                    await ai.ask_async("draw", **opts)
+                else:
+                    ai.ask("draw", **opts)
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_validation_schema_and_network_retry_share_one_cap(wire, monkeypatch, asynchronous):
+    from ask_ai import StructuredValidationError
+
+    async def no_wait(*args):
+        pass
+
+    monkeypatch.setattr("ask_ai.base.time.sleep", lambda _: None)
+    monkeypatch.setattr("ask_ai.base.asyncio.sleep", no_wait)
+    wire.replies.extend(
+        [
+            (503, {}, {"error": {"message": "busy"}}),
+            (400, {}, {"error": {"message": "response_format not supported"}}),
+        ]
+    )
+    wire.content = "invalid"
+
+    async def run():
+        async with client_for(OpenAI) as ai, client_for(Groq) as second:
+            opts = dict(providers=[ai, second], retry=1, validation_retries=2, response_model=Answer, max_attempts=3)
+            with pytest.raises(StructuredValidationError):
+                if asynchronous:
+                    await ai.ask_async("extract", **opts)
+                else:
+                    ai.ask("extract", **opts)
+
+    asyncio.run(run())
+    assert ["response_format" in body for _, body in wire.requests] == [True, True, False]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("limit", [1, 2])
+def test_router_streaming_failover_counts_and_closes(wire, asynchronous, limit):
+    from ask_ai import ProviderError, Router
+
+    wire.replies.append((503, {}, {"error": {"message": "busy"}}))
+
+    async def run():
+        async with client_for(OpenAI) as first, client_for(OpenAI) as second:
+            router = Router([first, second], max_attempts=2)
+            kwargs = dict(max_attempts=limit, retry=4, total_timeout=5)
+            if asynchronous:
+                stream = router.ask_stream_async("hi", **kwargs)
+                if limit == 1:
+                    with pytest.raises(ProviderError):
+                        await anext(stream)
+                else:
+                    assert await anext(stream) == "A"
+                    await stream.aclose()
+            else:
+                stream = router.ask_stream("hi", **kwargs)
+                if limit == 1:
+                    with pytest.raises(ProviderError):
+                        next(stream)
+                else:
+                    assert next(stream) == "A"
+                    stream.close()
+            assert wire.closed == limit - 1
+
+    asyncio.run(run())
+    assert len(wire.requests) == limit
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("kind", [OpenAI, Azure, OpenRouter, Google, Groq, Anthropic])
+def test_schema_fallback_success_over_http(wire, kind, asynchronous):
+    wire.kind = kind
+    wire.content = '{"value":5}'
+    wire.replies.append((400, {}, {"error": {"message": "JSON schema not supported", "code": 400}}))
+
+    async def run():
+        async with client_for(kind) as provider:
+            options = dict(response_model=Answer, retry=0, max_attempts=2, total_timeout=10)
+            answer = await provider.ask_async("hi", **options) if asynchronous else provider.ask("hi", **options)
+            assert answer.parsed == Answer(5)
+
+    asyncio.run(run())
+    assert len(wire.requests) == 2
+    field = "response_format"
+    bodies = [body for _, body in wire.requests]
+    if kind is Google:
+        field = "responseJsonSchema"
+        bodies = [body["generationConfig"] for body in bodies]
+    elif kind is Anthropic:
+        field = "output_config"
+    assert field in bodies[0] and field not in bodies[1]

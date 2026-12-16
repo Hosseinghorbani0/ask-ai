@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import MISSING, fields, is_dataclass
 from typing import Any, Literal, Optional, get_args, get_origin, get_type_hints
 
+from ._budget import RequestBudget
 from .exceptions import StructuredValidationError
 
 
@@ -41,6 +42,13 @@ def _schema_for_type(annotation: Any) -> dict[str, Any]:
         }
         value_type = literal_types.get(type(values[0]), "string") if values else "string"
         return {"type": value_type, "enum": values}
+    if origin is tuple and args and args[-1] is not Ellipsis:
+        return {
+            "type": "array",
+            "prefixItems": [_schema_for_type(item) for item in args],
+            "minItems": len(args),
+            "maxItems": len(args),
+        }
     if origin in (list, tuple, set):
         item_type = args[0] if args else Any
         return {"type": "array", "items": _schema_for_type(item_type)}
@@ -59,7 +67,7 @@ def _schema_for_type(annotation: Any) -> dict[str, Any]:
         return {"type": "number"}
     if annotation is type(None):
         return {"type": "null"}
-    if is_dataclass(annotation):
+    if is_dataclass(annotation) or hasattr(annotation, "model_json_schema") or hasattr(annotation, "schema"):
         return json_schema_for_model(annotation) or {}
     if hasattr(annotation, "__required_keys__"):
         hints = get_type_hints(annotation)
@@ -95,12 +103,12 @@ def json_schema_for_model(model_class: Any) -> Optional[dict[str, Any]]:
         hints = get_type_hints(model_class)
         properties = {
             field.name: _schema_for_type(hints.get(field.name, Any))
-            for field in fields(model_class)
+            for field in fields(model_class) if field.init
         }
         required = [
             field.name
             for field in fields(model_class)
-            if field.default is MISSING and field.default_factory is MISSING
+            if field.init and field.default is MISSING and field.default_factory is MISSING
         ]
         return {"type": "object", "properties": properties, "required": required}
     if hasattr(model_class, "__required_keys__"):
@@ -120,13 +128,10 @@ def _is_nullable(schema: dict[str, Any]) -> bool:
     )
 
 
-def _make_nullable(schema: dict[str, Any]) -> dict[str, Any]:
-    if _is_nullable(schema):
-        return schema
-    return {"anyOf": [schema, {"type": "null"}]}
-
-
 def _normalize_strict_schema(schema: dict[str, Any]) -> None:
+    if "prefixItems" in schema or isinstance(schema.get("items"), list):
+        raise _UnsupportedNativeSchema("Positional tuples need the original schema.")
+    schema.pop("default", None)
     for key in ("$defs", "definitions"):
         definitions = schema.get(key)
         if isinstance(definitions, dict):
@@ -153,8 +158,9 @@ def _normalize_strict_schema(schema: dict[str, Any]) -> None:
             if not isinstance(child, dict):
                 raise _UnsupportedNativeSchema("Schema properties must be JSON Schema objects.")
             _normalize_strict_schema(child)
-            if name not in original_required:
-                properties[name] = _make_nullable(child)
+            if name not in original_required and not _is_nullable(child):
+                # Missing and null have distinct meanings for defaults and TypedDict.
+                raise _UnsupportedNativeSchema("Cannot force an optional field to be nullable.")
         schema["required"] = list(properties)
         schema["additionalProperties"] = False
     elif schema.get("type") == "object":
@@ -191,6 +197,8 @@ def is_unsupported_response_schema_error(error: Exception) -> bool:
     status_code = getattr(error, "status_code", None)
     if status_code is None:
         status_code = getattr(getattr(error, "response", None), "status_code", None)
+    if status_code is None:
+        status_code = getattr(error, "code", None)
     if status_code not in (400, 422):
         return False
 
@@ -218,23 +226,43 @@ def is_unsupported_response_schema_error(error: Exception) -> bool:
     return mentions_schema and any(token in message for token in unsupported)
 
 
-def call_with_schema_fallback(call, native_kwargs: dict[str, Any], fallback_kwargs: dict[str, Any]):
+def _prepare_fallback(budget: Optional[RequestBudget], kwargs: dict[str, Any]) -> None:
+    if budget is None:
+        return
+    remaining = budget.charge()
+    if remaining is None:
+        return
+    if "config" in kwargs:  # GenAI uses milliseconds inside http_options.
+        options = dict(kwargs["config"]["http_options"])
+        options["timeout"] = min(options["timeout"], max(1, int(remaining * 1000)))
+        kwargs["config"]["http_options"] = options
+    else:
+        kwargs["timeout"] = min(kwargs.get("timeout") or remaining, remaining)
+
+
+def call_with_schema_fallback(
+    call, native_kwargs: dict[str, Any], fallback_kwargs: dict[str, Any],
+    *, budget: Optional[RequestBudget] = None,
+):
     try:
         return call(**native_kwargs)
     except Exception as error:
-        if not is_unsupported_response_schema_error(error):
+        if not is_unsupported_response_schema_error(error) or (budget is not None and not budget.available):
             raise
+    _prepare_fallback(budget, fallback_kwargs)
     return call(**fallback_kwargs)
 
 
 async def call_with_schema_fallback_async(
-    call, native_kwargs: dict[str, Any], fallback_kwargs: dict[str, Any]
+    call, native_kwargs: dict[str, Any], fallback_kwargs: dict[str, Any],
+    *, budget: Optional[RequestBudget] = None,
 ):
     try:
         return await call(**native_kwargs)
     except Exception as error:
-        if not is_unsupported_response_schema_error(error):
+        if not is_unsupported_response_schema_error(error) or (budget is not None and not budget.available):
             raise
+    _prepare_fallback(budget, fallback_kwargs)
     return await call(**fallback_kwargs)
 
 
@@ -244,6 +272,8 @@ def _validate_dataclass(model_class: type[Any], data: Any) -> Any:
     hints = get_type_hints(model_class)
     values = {}
     for field in fields(model_class):
+        if not field.init:
+            continue
         if field.name not in data:
             if field.default is MISSING and field.default_factory is MISSING:
                 raise StructuredValidationError(f"Missing dataclass field: {field.name}")
@@ -255,7 +285,10 @@ def _validate_dataclass(model_class: type[Any], data: Any) -> Any:
             raise StructuredValidationError(
                 f"Invalid type for dataclass field: {field.name}"
             ) from error
-    return model_class(**values)
+    try:
+        return model_class(**values)
+    except (TypeError, ValueError) as error:
+        raise StructuredValidationError("Dataclass construction failed.") from error
 
 
 def _parse_structured_value(value: Any, expected: Any) -> Any:
@@ -276,7 +309,13 @@ def _parse_structured_value(value: Any, expected: Any) -> Any:
         raise StructuredValidationError("Value does not match any union type.")
     if is_dataclass(expected):
         return _validate_dataclass(expected, value)
+    if hasattr(expected, "__required_keys__"):
+        return _validate_typed_dict(expected, value)
+    if hasattr(expected, "model_validate") or hasattr(expected, "parse_obj"):
+        return _validate_pydantic(expected, value)
     if isinstance(expected, type) and issubclass(expected, enum.Enum):
+        if not any(type(value) is type(item.value) for item in expected):
+            raise StructuredValidationError("Invalid enum value type.")
         try:
             return expected(value)
         except ValueError as error:
@@ -302,10 +341,13 @@ def _parse_structured_value(value: Any, expected: Any) -> Any:
     if origin is set:
         if not isinstance(value, list):
             raise StructuredValidationError("Expected a JSON array for set.")
-        return {
-            _parse_structured_value(item, args[0]) if args else item
-            for item in value
-        }
+        try:
+            return {
+                _parse_structured_value(item, args[0]) if args else item
+                for item in value
+            }
+        except TypeError as error:
+            raise StructuredValidationError("Set elements must be hashable.") from error
     if origin is dict:
         if not isinstance(value, dict):
             raise StructuredValidationError("Expected a JSON object.")
@@ -315,103 +357,104 @@ def _parse_structured_value(value: Any, expected: Any) -> Any:
             _parse_structured_value(key, args[0]): _parse_structured_value(item, args[1])
             for key, item in value.items()
         }
-    if not _matches_type(value, expected):
+    if origin is Literal:
+        if any(type(value) is type(option) and value == option for option in args):
+            return value
+        raise StructuredValidationError("Unexpected literal value.")
+    if expected is float and type(value) is int:
+        return float(value)
+    if expected is int and isinstance(value, bool):
+        raise StructuredValidationError("Expected an integer.")
+    if not isinstance(expected, type) or not isinstance(value, expected):
         raise StructuredValidationError("Value does not match the expected type.")
     return value
 
 
-def _matches_type(value: Any, expected: Any) -> bool:
-    origin = get_origin(expected)
-    args = get_args(expected)
-    if origin is None:
-        if expected is Any:
-            return True
-        if expected is int and isinstance(value, bool):
-            return False
-        return isinstance(value, expected)
-    if origin is Literal:
-        return any(type(value) is type(option) and value == option for option in args)
-    if isinstance(expected, type) and issubclass(expected, enum.Enum):
-        return any(
-            type(value) is type(member.value) and value == member.value
-            for member in expected
-        )
-    if origin is list:
-        return isinstance(value, list) and (not args or all(_matches_type(item, args[0]) for item in value))
-    if origin is dict:
-        return isinstance(value, dict) and (
-            len(args) < 2
-            or all(
-                _matches_type(key, args[0]) and _matches_type(item, args[1])
-                for key, item in value.items()
-            )
-        )
-    if origin is tuple:
-        if not isinstance(value, (tuple, list)):
-            return False
-        if not args:
-            return True
-        if len(args) == 2 and args[1] is Ellipsis:
-            return all(_matches_type(item, args[0]) for item in value)
-        return len(value) == len(args) and all(
-            _matches_type(item, expected_item)
-            for item, expected_item in zip(value, args)
-        )
-    if origin is set:
-        return isinstance(value, (set, list)) and (
-            not args or all(_matches_type(item, args[0]) for item in value)
-        )
-    if origin is type(None):
-        return value is None
-    if origin is Any:
-        return True
-    return any(_matches_type(value, option) for option in args)
+def _validate_typed_dict(model_class: Any, data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise StructuredValidationError("TypedDict responses must be JSON objects.")
+    missing = model_class.__required_keys__ - data.keys()
+    if missing:
+        raise StructuredValidationError(f"Missing TypedDict fields: {sorted(missing)}")
+    result = dict(data)
+    for key, expected in get_type_hints(model_class).items():
+        if key in data:
+            try:
+                result[key] = _parse_structured_value(data[key], expected)
+            except StructuredValidationError as error:
+                raise StructuredValidationError(f"Invalid type for TypedDict field: {key}") from error
+    return result
+
+
+def _validate_pydantic(model_class: Any, data: Any) -> Any:
+    validate = getattr(model_class, "model_validate", None) or model_class.parse_obj
+    try:
+        return validate(data)
+    except (ValueError, TypeError) as error:
+        raise StructuredValidationError(f"Structured response validation failed: {error}") from error
+
+
+def _local_references_only(schema: Any) -> None:
+    if isinstance(schema, list):
+        for part in schema:
+            _local_references_only(part)
+    elif isinstance(schema, dict):
+        for key, item in schema.items():
+            if key in {"$ref", "$dynamicRef", "$recursiveRef"} and isinstance(item, str) and not item.startswith("#"):
+                raise StructuredValidationError("External JSON Schema references are not supported.")
+            _local_references_only(item)
+
+
+def _schema_validator(schema: dict[str, Any]):
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise StructuredValidationError(
+            "JSON Schema validation requires the 'jsonschema' optional dependency."
+        ) from error
+    _local_references_only(schema)
+    validator = jsonschema.validators.validator_for(schema)
+    try:
+        validator.check_schema(schema)
+    except jsonschema.exceptions.SchemaError as error:
+        raise StructuredValidationError("Invalid JSON Schema.") from error
+    return validator(schema)
+
+
+def preflight_schema(model_class: Any) -> Optional[dict[str, Any]]:
+    """Reject invalid caller configuration before dispatch or validation retries."""
+    if isinstance(model_class, dict):
+        _schema_validator(model_class)
+    elif not isinstance(model_class, type) or not (
+        is_dataclass(model_class) or hasattr(model_class, "__required_keys__")
+        or hasattr(model_class, "model_validate") or hasattr(model_class, "parse_obj")
+    ):
+        raise StructuredValidationError("Unsupported response model.")
+    return json_schema_for_model(model_class)
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant {value}")
 
 
 def parse_structured(text: str, model_class: Any) -> Any:
     """Parse and validate JSON text against a supported response schema."""
     try:
-        data = json.loads(text)
-    except (TypeError, json.JSONDecodeError) as error:
+        data = json.loads(text, parse_constant=_invalid_constant)
+    except (TypeError, ValueError, RecursionError) as error:
         raise StructuredValidationError(f"Structured response is not valid JSON: {error}") from error
 
     if isinstance(model_class, dict):
+        validator = _schema_validator(model_class)
         try:
-            import jsonschema
-        except ImportError as error:
-            raise StructuredValidationError(
-                "JSON Schema validation requires the 'jsonschema' optional dependency."
-            ) from error
-        try:
-            jsonschema.validate(data, model_class)
+            validator.validate(data)
         except Exception as error:
             raise StructuredValidationError(f"JSON Schema validation failed: {error}") from error
         return data
-
     if is_dataclass(model_class):
         return _validate_dataclass(model_class, data)
-
     if hasattr(model_class, "__required_keys__"):
-        hints = get_type_hints(model_class)
-        if not isinstance(data, dict):
-            raise StructuredValidationError("TypedDict responses must be JSON objects.")
-        missing = model_class.__required_keys__ - data.keys()
-        if missing:
-            raise StructuredValidationError(f"Missing TypedDict fields: {sorted(missing)}")
-        for key, expected in hints.items():
-            if key in data and not _matches_type(data[key], expected):
-                raise StructuredValidationError(f"Invalid type for TypedDict field: {key}")
-        return data
-
-    if hasattr(model_class, "model_validate"):
-        try:
-            return model_class.model_validate(data)
-        except Exception as error:
-            raise StructuredValidationError(f"Structured response validation failed: {error}") from error
-    if hasattr(model_class, "parse_obj"):
-        try:
-            return model_class.parse_obj(data)
-        except Exception as error:
-            raise StructuredValidationError(f"Structured response validation failed: {error}") from error
-
+        return _validate_typed_dict(model_class, data)
+    if hasattr(model_class, "model_validate") or hasattr(model_class, "parse_obj"):
+        return _validate_pydantic(model_class, data)
     raise StructuredValidationError(f"Unsupported response model: {model_class!r}")

@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic و jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # دانلود امن رسانه
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ python -m pip install "askai-python[all]"
 
 | ارائه‌دهنده | نام import | Extra | متغیر محیطی | مدل پیش‌فرض |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | تعیین deployment الزامی است |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | سازگار با OpenAI | `OpenAICompatibleProvider` | `openai` | ندارد (اختیاری) | هنگام ساخت الزامی |
 
-Azure به `AZURE_OPENAI_ENDPOINT` نیز نیاز دارد. نام deployment را با `model=` یا `AZURE_OPENAI_DEPLOYMENT_NAME` تعیین کنید. مقدار پیش‌فرض `AZURE_OPENAI_API_VERSION` برابر `2024-06-01` است. ارائه‌دهنده سازگار به `base_url` مطلق HTTP(S) و مدل نیاز دارد؛ برای endpointهای محلی می‌توان `api_key` را حذف کرد.
+Azure به `AZURE_OPENAI_ENDPOINT` نیز نیاز دارد. نام deployment را با `model=` یا `AZURE_OPENAI_DEPLOYMENT_NAME` تعیین کنید. مقدار پیش‌فرض `AZURE_OPENAI_API_VERSION` برابر `2024-10-21` است. ارائه‌دهنده سازگار به `base_url` مطلق HTTP(S) و مدل نیاز دارد؛ برای endpointهای محلی می‌توان `api_key` را حذف کرد.
 
 `capabilities()` پشتیبانی اعلام‌شده از متن، استریم، استریم ناهمگام، خروجی ساخت‌یافته، فراخوانی ابزار، تولید تصویر/صدا و vision را برمی‌گرداند. این اطلاعات تضمین نمی‌کند که مدل یا حساب مشخصی همه قابلیت‌ها را فعال داشته باشد. اجرای ابزار و ورودی vision به‌عنوان قابلیت عمومی درخواست ارائه نمی‌شوند.
 
@@ -125,7 +125,7 @@ print(response.text)
 
 ## تلاش مجدد، جایگزینی و مسیریابی
 
-برای خطاهای گذرای قابل‌تکرار، به‌طور پیش‌فرض دو بار دیگر تلاش می‌شود (حداکثر سه تلاش). خطای درخواست نامعتبر و احراز هویت تکرار نمی‌شود. `Retry-After` تا سقف ۳۰ ثانیه رعایت می‌شود. `timeout` یک فراخوانی را محدود می‌کند؛ `total_timeout` مهلت مطلق مشترکی برای retry و fallback است. فراخوانی‌های async با cancellation محدود می‌شوند؛ در sync امکان قطع فراخوانی مسدودکننده‌ی provider وجود ندارد و انقضا پس از بازگشت کنترل بررسی می‌شود.
+برای خطاهای موقت، پیش‌فرض دو تلاش مجدد است. سقف ۳۰ ثانیه برای تأخیر داخلی است. اگر سرور با `Retry-After` زمان بیشتری بخواهد، کلاینت زودتر تلاش نمی‌کند. `timeout` برای یک فراخوانی و `total_timeout` برای کل عملیات است. در حالت همگام، زمان پس از بازگشت فراخوانی مسدودکننده هم بررسی می‌شود.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-فقط در خطاهای قابل‌تکرار ارائه‌دهنده به گزینه بعدی می‌رویم. با `providers`، بودجه پیش‌فرض کل فراخوانی‌ها `len(providers) + retry` است؛ `max_attempts` این سقف را کاهش می‌دهد و فقط همراه `providers`/`fallback` معتبر است. `Router` انتخاب مبتنی بر سیاست و بودجه کلی `max_attempts` را فراهم می‌کند. تلاش مجدد و جایگزینی ممکن است هزینه بیشتری داشته باشد. پس از ارسال قطعه‌ای از استریم، آن استریم تکرار نمی‌شود.
+با `max_attempts=1` حداکثر یک درخواست تولید فرستاده می‌شود. تلاش مجدد، تغییر سرویس‌دهنده، ارسال بدون شِمای بومی و اصلاح پاسخ نامعتبر همگی از همین سهمیه استفاده می‌کنند. پیش‌فرض متن در مسیر جایگزین `len(providers) + retry` است. `Router` سقف خودش را اعمال می‌کند. پس از شروع خروجی، استریم تکرار نمی‌شود.
 
 ## خروجی ساخت‌یافته
 
@@ -168,7 +168,7 @@ for chunk in client.ask_stream("Write a short greeting."):
 
 ## تولید رسانه و دانلود امن
 
-برخی ارائه‌دهندگان با `output_type="image"` یا `"audio"` رسانه تولید می‌کنند؛ دسترسی به این قابلیت به ارائه‌دهنده و مدل بستگی دارد. API درخواست فعلی ورودی تصویر برای vision نمی‌پذیرد.
+برای تولید رسانه در OpenAI یا Azure، مدل یا نام استقرار را در `media_model` و نوع خروجی را در `output_type` مشخص کنید. OpenRouter برای تصویر به مدل مناسب نیاز دارد. درخواست متنی به‌طور خودکار تصویر یا صدا نمی‌سازد. ورودی تصویر پشتیبانی نمی‌شود.
 
 دانلود امن رسانه به extra `httpx` نیاز دارد. به‌طور پیش‌فرض HTTPS الزامی است، redirect و پاسخ DNS غیرعمومی رد می‌شوند، محدودیت ۲۵ MiB و ۳۰ ثانیه اعمال می‌شود. می‌توان MIME type و host را محدود کرد.
 

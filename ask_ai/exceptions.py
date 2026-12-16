@@ -1,3 +1,6 @@
+from typing import Optional, Union
+
+
 class AskAIError(Exception):
     """Base exception for all ask-ai errors."""
     pass
@@ -20,7 +23,7 @@ class AskAIRateLimitError(AskAIError):
 
 class ProviderError(AskAIError):
     """Raised when the provider API fails (e.g. 500 error or bad request)."""
-    pass
+    retry_after: Optional[Union[str, float]] = None
 
 
 def safe_provider_error_label(provider: str, error: Exception) -> str:
@@ -87,7 +90,7 @@ class StreamNotSupportedError(AskAIError):
 APIKeyError = AskAIConfigError
 
 
-def map_provider_exception(error: Exception, provider: str, operation: str = "request") -> ProviderError:
+def _classify_provider_exception(error: Exception, provider: str, operation: str = "request") -> ProviderError:
     """Map SDK-specific exceptions to stable ask-ai provider exceptions."""
     status_code = getattr(error, "status_code", None)
     if status_code is None:
@@ -100,12 +103,24 @@ def map_provider_exception(error: Exception, provider: str, operation: str = "re
     error_name = error.__class__.__name__.lower()
     prefix = f"{provider} {operation} failed"
 
-    if status_code in (401, 403) or any(
+    if isinstance(status_code, int):
+        if status_code in (401, 403):
+            return ProviderAuthError(f"{prefix}: {type(error).__name__}")
+        if status_code == 429:
+            return ProviderRateLimitError(f"{prefix}: {type(error).__name__}")
+        if status_code == 408:
+            return ProviderTimeoutError(f"{prefix}: {type(error).__name__}")
+        if status_code >= 500:
+            return ProviderUnavailableError(f"{prefix}: {type(error).__name__}")
+        if 400 <= status_code < 500:
+            return ProviderInvalidRequestError(f"{prefix}: {type(error).__name__}")
+
+    if any(
         marker in error_name or marker in error_text
         for marker in ("authentication", "autherror", "invalid api key", "unauthorized", "forbidden")
     ):
         return ProviderAuthError(f"{prefix}: {type(error).__name__}")
-    if status_code == 429 or any(
+    if any(
         marker in error_name or marker in error_text
         for marker in ("ratelimit", "rate_limit", "rate limit", "too many requests")
     ):
@@ -123,11 +138,24 @@ def map_provider_exception(error: Exception, provider: str, operation: str = "re
         )
     ):
         return ProviderConnectionError(f"{prefix}: {type(error).__name__}")
-    if isinstance(status_code, int) and status_code >= 500:
-        return ProviderUnavailableError(f"{prefix}: {type(error).__name__}")
-    if status_code in (400, 404, 422) or any(
+    if any(
         marker in error_name or marker in error_text
         for marker in ("badrequest", "invalid request", "validationerror", "unprocessable")
     ):
         return ProviderInvalidRequestError(f"{prefix}: {type(error).__name__}")
     return ProviderError(f"{prefix}: {type(error).__name__}")
+
+
+def map_provider_exception(error: Exception, provider: str, operation: str = "request") -> ProviderError:
+    """Keep the retry hint without exposing SDK headers, credentials or response bodies."""
+    if isinstance(error, ProviderError):
+        return error
+    mapped = _classify_provider_exception(error, provider, operation)
+    hint = getattr(error, "retry_after", None)
+    for source in (getattr(error, "response", None), error):
+        headers = getattr(source, "headers", None)
+        if hint is None and headers is not None:
+            hint = headers.get("Retry-After", headers.get("retry-after"))
+    if hint is not None:
+        mapped.retry_after = hint
+    return mapped

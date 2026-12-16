@@ -1,13 +1,21 @@
 # Changelog
 
-## 0.7.0 - 2026-12-01
+## 0.7.0 - 2026-12-16
+
+### Fixed
+
+- Await Google GenAI streams and close HTTP responses on early exit or cancellation. Read Groq usage from its stream extension without sending unsupported parameters.
+- Enforce a shared generation budget and deadline across network retries, structured validation, schema fallback, sessions, fallback providers and routing. Preserve SDK retry hints and prevent automatic redirect replays.
+- Apply constructor, advanced, session and call options consistently. Initialize Azure and OpenRouter with the common provider state and middleware.
+- Preserve defaults, nullability and tuple arity in structured results. Validate nested models, reject malformed JSON and fail unsupported streaming options before dispatch.
 
 ### Changed
 
-- Share one absolute `total_timeout` deadline across retries and fallback providers in sync, async, and streaming APIs. Sync operations remain best-effort because blocking provider calls cannot be interrupted.
-- Bound fallback calls with a shared default budget of `len(providers) + retry`; add `max_attempts` to lower the total cap when using `providers` or `fallback`.
-- Update the default Anthropic, Google, and Groq models; centralize provider model defaults. Keep the OpenAI `gpt-4o` default unchanged pending a separate compatibility decision.
-- Synchronize retry, fallback, timeout, and model documentation across the English README, PyPI README, and existing translations.
+- Text requests never trigger media tools. Media requires explicit selection. Handle image bytes or guarded URL downloads and prevent CLI overwrites.
+- Update OpenAI and OpenRouter text defaults, retain the reviewed Anthropic, Google and Groq defaults, and update the Azure API version.
+- Test SDK clients over controlled HTTP transports. Raise incompatible dependency floors. Pillow helpers require Python 3.11+.
+
+See [release notes and migration](docs/RELEASE_0.7.0.md) before upgrading.
 
 ## 0.6.1 - 2026-11-09
 

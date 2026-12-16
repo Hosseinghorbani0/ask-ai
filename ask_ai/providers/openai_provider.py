@@ -1,5 +1,3 @@
-import json
-import logging
 from collections.abc import AsyncIterator, Iterator
 
 try:
@@ -7,11 +5,11 @@ try:
 except ImportError:
     openai = None
 
-from ..base import BaseProvider, Response
+from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate
-from ..exceptions import APIKeyError, ProviderError, map_provider_exception
+from ..exceptions import APIKeyError, MediaSecurityError, ProviderError, map_provider_exception
 from ..media import AudioObject, ImageObject
 from ..model_defaults import DEFAULT_OPENAI_MODEL
 from ..observability import usage_from_fields
@@ -22,18 +20,17 @@ from ..structured import (
     structured_output_name,
 )
 
-logger = logging.getLogger("ask_ai")
-
 
 class OpenAIProvider(BaseProvider):
     provider_name = "OpenAI"
+    option_names = frozenset({"media_model"})
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
             streaming=True,
             async_streaming=True,
             structured_output=True,
-            tool_calls=True,
+            tool_calls=False,
             image_generation=True,
             audio_generation=True,
             vision=False,
@@ -52,6 +49,7 @@ class OpenAIProvider(BaseProvider):
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
         )
+        self._disable_redirects(self.client)
         self._async_client = None  # Lazy-loaded
 
     @property
@@ -63,6 +61,7 @@ class OpenAIProvider(BaseProvider):
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,
             )
+            self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
 
@@ -81,15 +80,8 @@ class OpenAIProvider(BaseProvider):
         if output_type == "audio":
             return self._generate_audio(messages, config)
 
-        # Text / Smart Intent
-        return self._generate_text_or_smart(messages, config)
-
-    def _generate_text_or_smart(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Response:
         try:
-            response_model = config.extra.get("response_model")
-            native_kwargs = self._build_chat_kwargs(
-                messages, config, include_tools=response_model is None
-            )
+            native_kwargs = self._build_chat_kwargs(messages, config)
             fallback_kwargs = dict(native_kwargs)
             if "response_format" in native_kwargs:
                 fallback_kwargs.pop("response_format")
@@ -97,6 +89,7 @@ class OpenAIProvider(BaseProvider):
                     self.client.chat.completions.create,
                     native_kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = self.client.chat.completions.create(**native_kwargs)
@@ -163,10 +156,7 @@ class OpenAIProvider(BaseProvider):
             return await self._generate_audio_async(messages, config)
 
         try:
-            response_model = config.extra.get("response_model")
-            native_kwargs = self._build_chat_kwargs(
-                messages, config, include_tools=response_model is None
-            )
+            native_kwargs = self._build_chat_kwargs(messages, config)
             fallback_kwargs = dict(native_kwargs)
             if "response_format" in native_kwargs:
                 fallback_kwargs.pop("response_format")
@@ -174,10 +164,11 @@ class OpenAIProvider(BaseProvider):
                     self.async_client.chat.completions.create,
                     native_kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = await self.async_client.chat.completions.create(**native_kwargs)
-            result = await self._process_chat_response_async(response, messages, config)
+            result = self._process_chat_response(response, messages, config)
             result.usage = usage_from_fields(
                 getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
             )
@@ -197,9 +188,7 @@ class OpenAIProvider(BaseProvider):
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield chunk.choices[0].delta.content
             finally:
-                close = getattr(stream, "aclose", None)
-                if callable(close):
-                    await close()
+                await close_async_resource(stream)
 
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
@@ -226,9 +215,7 @@ class OpenAIProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                close = getattr(stream, "aclose", None)
-                if callable(close):
-                    await close()
+                await close_async_resource(stream)
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
 
@@ -250,14 +237,13 @@ class OpenAIProvider(BaseProvider):
             kwargs["stop"] = config.stop
 
         if include_tools:
-            tools = self._get_media_tools()
-            if tools:
-                kwargs["tools"] = tools
-                kwargs["tool_choice"] = "auto"
+            raise ValueError("Tool execution is not supported for text requests.")
+        if self.model.rsplit("/", 1)[-1].startswith(("gpt-5", "o1", "o3", "o4")):
+            kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
 
         response_model = config.extra.get("response_model")
         schema = strict_json_schema(response_model) if response_model is not None else None
-        if schema is not None:
+        if schema is not None and self.capabilities().structured_output:
             kwargs["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
@@ -271,49 +257,13 @@ class OpenAIProvider(BaseProvider):
         return {k: v for k, v in kwargs.items() if v is not None}
 
     def _process_chat_response(self, response, messages, config) -> Response:
-        """Process a chat completion response, handling tool calls."""
-        message = response.choices[0].message
+        # Never run unsolicited tool calls, even if a gateway returns them.
+        return Response(text=response.choices[0].message.content or "")
 
-        # Check for tool calls (Smart Intent)
-        if message.tool_calls:
-            tool_call = message.tool_calls[0]
-            function_name = tool_call.function.name
-            arguments = json.loads(tool_call.function.arguments)
-
-            if function_name == "generate_image":
-                logger.info("Smart Intent: Image generation detected")
-                return self._generate_image(
-                    [{"role": "user", "content": arguments.get("prompt")}], config
-                )
-            elif function_name == "generate_speech":
-                logger.info("Smart Intent: Speech generation detected")
-                return self._generate_audio(
-                    [{"role": "user", "content": arguments.get("text")}], config
-                )
-
-        return Response(text=message.content or "")
-
-    async def _process_chat_response_async(self, response, messages, config) -> Response:
-        """Process a chat response without blocking the async event loop."""
-        message = response.choices[0].message
-
-        if message.tool_calls:
-            tool_call = message.tool_calls[0]
-            function_name = tool_call.function.name
-            arguments = json.loads(tool_call.function.arguments)
-
-            if function_name == "generate_image":
-                logger.info("Smart Intent: Image generation detected")
-                return await self._generate_image_async(
-                    [{"role": "user", "content": arguments.get("prompt")}], config
-                )
-            if function_name == "generate_speech":
-                logger.info("Smart Intent: Speech generation detected")
-                return await self._generate_audio_async(
-                    [{"role": "user", "content": arguments.get("text")}], config
-                )
-
-        return Response(text=message.content or "")
+    def _validate_media_config(self, config: AdvancedConfig) -> None:
+        model = config.extra.get("media_model")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("Explicit media generation requires media_model (or an Azure deployment).")
 
     # ─── Image Generation ──────────────────────────────────
 
@@ -321,21 +271,19 @@ class OpenAIProvider(BaseProvider):
         prompt = messages[-1]["content"]
         try:
             response = self.client.images.generate(
-                model="dall-e-3",
+                model=config.extra["media_model"],
                 prompt=prompt,
                 size="1024x1024",
-                quality="standard",
+                timeout=config.extra.get("timeout"),
                 n=1,
             )
-            image_url = response.data[0].url
-
-            # Download image bytes with httpx (falls back to urllib)
-            img_data = _download_bytes(image_url, config.extra.get("timeout", 30.0))
-
+            image = _image(response.data[0], config.extra.get("timeout", 30.0))
             return Response(
-                text=f"Generated image for: {prompt}",
-                media=ImageObject(img_data)
+                text=f"Generated image for: {prompt}", media=image, media_model=config.extra["media_model"],
             )
+        except MediaSecurityError:
+            # The provider already generated the image. Never buy it again on a download failure.
+            raise
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "image generation") from e
 
@@ -343,19 +291,19 @@ class OpenAIProvider(BaseProvider):
         prompt = messages[-1]["content"]
         try:
             response = await self.async_client.images.generate(
-                model="dall-e-3",
+                model=config.extra["media_model"],
                 prompt=prompt,
                 size="1024x1024",
-                quality="standard",
+                timeout=config.extra.get("timeout"),
                 n=1,
             )
-            image_url = response.data[0].url
-            img_data = await _download_bytes_async(image_url, config.extra.get("timeout", 30.0))
-
+            image = await _image_async(response.data[0], config.extra.get("timeout", 30.0))
             return Response(
-                text=f"Generated image for: {prompt}",
-                media=ImageObject(img_data)
+                text=f"Generated image for: {prompt}", media=image, media_model=config.extra["media_model"],
             )
+        except MediaSecurityError:
+            # The provider already generated the image. Never buy it again on a download failure.
+            raise
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "image generation") from e
 
@@ -365,14 +313,14 @@ class OpenAIProvider(BaseProvider):
         text = messages[-1]["content"]
         try:
             response = self.client.audio.speech.create(
-                model="tts-1",
+                model=config.extra["media_model"],
                 voice="alloy",
                 input=text,
                 timeout=config.extra.get("timeout"),
             )
             return Response(
                 text=f"Generated audio for: {text}",
-                media=AudioObject(response.content)
+                media=AudioObject(response.content), media_model=config.extra["media_model"],
             )
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "audio generation") from e
@@ -381,14 +329,14 @@ class OpenAIProvider(BaseProvider):
         text = messages[-1]["content"]
         try:
             response = await self.async_client.audio.speech.create(
-                model="tts-1",
+                model=config.extra["media_model"],
                 voice="alloy",
                 input=text,
                 timeout=config.extra.get("timeout"),
             )
             return Response(
                 text=f"Generated audio for: {text}",
-                media=AudioObject(response.content)
+                media=AudioObject(response.content), media_model=config.extra["media_model"],
             )
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "audio generation") from e
@@ -396,15 +344,38 @@ class OpenAIProvider(BaseProvider):
 
 # ─── Download Helpers ──────────────────────────────────────
 
+def _image_source(item):
+    fields = item if isinstance(item, dict) else vars(item)
+    encoded = fields.get("b64_json")
+    if encoded:
+        from ..media import HeaderInspector
+        image = ImageObject.from_base64(encoded)
+        if HeaderInspector.detect_type(image.bytes)[0] != "image":
+            raise ProviderError("Invalid image data.")
+        return image
+    url = fields.get("url")
+    if not isinstance(url, str) or not url:
+        raise ProviderError("The image endpoint returned neither b64_json nor a URL.")
+    return url
+
+
+def _image(item, timeout: float) -> ImageObject:
+    source = _image_source(item)
+    return source if isinstance(source, ImageObject) else ImageObject(_download_bytes(source, timeout))
+
+
+async def _image_async(item, timeout: float) -> ImageObject:
+    source = _image_source(item)
+    return source if isinstance(source, ImageObject) else ImageObject(await _download_bytes_async(source, timeout))
+
+
 def _download_bytes(url: str, timeout: float = 30.0) -> bytes:
     from ..media_security import MediaPolicy, download_media
-    return download_media(url, MediaPolicy(timeout=timeout))
+    policy = MediaPolicy(timeout=timeout, allowed_mime_types={"image/png", "image/jpeg", "image/webp", "image/gif"})
+    return download_media(url, policy)
 
 
 async def _download_bytes_async(url: str, timeout: float = 30.0) -> bytes:
     import asyncio
 
-    from ..media_security import MediaPolicy, download_media
-    return await asyncio.get_running_loop().run_in_executor(
-        None, download_media, url, MediaPolicy(timeout=timeout)
-    )
+    return await asyncio.to_thread(_download_bytes, url, timeout)

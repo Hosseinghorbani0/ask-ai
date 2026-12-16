@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic ve jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # güvenli medya indirme
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ Kimlik bilgilerini ortam değişkeninde tutun veya sağlayıcı oluştururken `a
 
 | Sağlayıcı | İçe aktarma | Ek | Ortam değişkeni | Varsayılan model |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment adı gerekli |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | OpenAI uyumlu | `OpenAICompatibleProvider` | `openai` | Yok (isteğe bağlı) | Oluştururken gerekli |
 
-Azure ayrıca `AZURE_OPENAI_ENDPOINT` gerektirir. Deployment `model=` ile veya `AZURE_OPENAI_DEPLOYMENT_NAME` üzerinden verilebilir. `AZURE_OPENAI_API_VERSION` varsayılanı `2024-06-01` değeridir. Uyumlu sağlayıcı mutlak HTTP(S) `base_url` ve model gerektirir; yerel uç noktalarda `api_key` atlanabilir.
+Azure ayrıca `AZURE_OPENAI_ENDPOINT` gerektirir. Deployment `model=` ile veya `AZURE_OPENAI_DEPLOYMENT_NAME` üzerinden verilebilir. `AZURE_OPENAI_API_VERSION` varsayılanı `2024-10-21` değeridir. Uyumlu sağlayıcı mutlak HTTP(S) `base_url` ve model gerektirir; yerel uç noktalarda `api_key` atlanabilir.
 
 `capabilities()` metin, akış, eşzamansız akış, yapılandırılmış çıktı, araç çağrıları, görüntü/ses üretimi ve vision için beyan edilen desteği döndürür. Belirli bir model veya hesapta özelliğin kullanılacağını garanti etmez. Araç çağrısı yürütme ve vision girdisi genel istek özellikleri olarak sunulmaz.
 
@@ -125,7 +125,7 @@ Seçenek desteği sağlayıcıya ve modele göre değişir. Bilinmeyen seçenekl
 
 ## Yeniden deneme, yedek sağlayıcı ve yönlendirme
 
-Yeniden denenebilir geçici hatalarda varsayılan olarak iki ek deneme yapılır (toplam üç denemeye kadar). Geçersiz istek ve kimlik doğrulama hataları yeniden denenmez. `Retry-After` en fazla 30 saniye olacak şekilde uygulanır. `timeout` tek çağrıyı sınırlar; `total_timeout`, yeniden deneme ve yedekler arasında paylaşılan mutlak süredir. Async çağrılar iptal ile sınırlanır; sync çağrılar best-effort'tur ve engellenmiş sağlayıcı çağrısını kesemez, süre aşımı kontrol geri döndüğünde denetlenir.
+Geçici hatalarda varsayılan olarak iki kez yeniden denenir. Yerel bekleme sınırı 30 saniyedir. Daha uzun `Retry-After` değerine uyulur. `timeout` tek çağrıyı, `total_timeout` tüm işlemi sınırlar. Eşzamanlı çağrı döndüğünde süre tekrar kontrol edilir.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-Yedek sağlayıcıya yalnızca yeniden denenebilir sağlayıcı hatalarında geçilir. `providers` verildiğinde varsayılan toplam çağrı bütçesi `len(providers) + retry` olur; `max_attempts` bu sınırı düşürebilir ve yalnızca `providers`/`fallback` ile geçerlidir. `Router`, politika tabanlı seçim ve genel `max_attempts` sınırı sunar. Yeniden deneme ek maliyet getirebilir. Akış parçası gönderildikten sonra akış yeniden denenmez.
+`max_attempts=1` en fazla bir üretim isteğine izin verir. Yeniden denemeler, sağlayıcı değişimi, şemasız gönderim ve doğrulama sonrası düzeltmeler aynı sınırı paylaşır. Yedek sağlayıcılı metin isteklerinde varsayılan sınır `len(providers) + retry` değeridir. `Router` kendi sınırını uygular. Çıktı başladıktan sonra yeniden denenmez.
 
 ## Yapılandırılmış çıktı
 
@@ -168,7 +168,7 @@ Eşzamansız istekler için `ask_async()` ve `ask_stream_async()` metotlarını 
 
 ## Medya üretimi ve güvenli indirme
 
-Bazı sağlayıcılar `output_type="image"` veya `"audio"` ile medya üretir; kullanılabilirlik sağlayıcıya ve modele bağlıdır. İstek API'si şu anda vision için görüntü girdisi almaz.
+OpenAI ve Azure ile medya üretimi için `output_type` ve `media_model` belirtin. OpenRouter için açıkça bir görüntü modeli seçin. Metin istekleri otomatik medya üretmez. Görüntü girdisi desteklenmez.
 
 Güvenli medya indirmeleri `httpx` ekini gerektirir. Varsayılan olarak HTTPS zorunludur, yönlendirmeler ve genel olmayan DNS yanıtları reddedilir; 25 MiB ve 30 saniye sınırı uygulanır. MIME türleri ve ana makineler kısıtlanabilir.
 

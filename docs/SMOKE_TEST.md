@@ -44,13 +44,12 @@ sanitized details only.
 For each configured provider, the script checks a text request, sync streaming,
 async request and streaming (including first-chunk latency), structured output
 with validation retries, token usage and missing-cost behavior, fallback from
-an invalid key to a valid provider, two-turn session context, and a one-second
-timeout. Router routing with static reliability profiles is checked when at least
+a locally simulated transient error to a live provider, two-turn session context,
+and a one-second deadline. A fast response does not exercise timeout mapping. Router routing with static reliability profiles is checked when at least
 two providers are configured.
 The async request and async stream checks share one event loop so they can safely
 reuse the provider's cached async client.
-Small output limits and inexpensive model IDs are used. The current model IDs
-are listed in `scripts/smoke_real.py`.
+This script uses the package defaults from `ask_ai/model_defaults.py`. Review provider pricing first. A small token limit may yield empty output on reasoning models.
 
 The script itself has unit coverage for the no-key skip path. Provider results
 from this script are real API evidence; mock-based unit tests do not guarantee

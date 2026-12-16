@@ -1,5 +1,9 @@
+import inspect
 import logging
 from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, ExitStack, aclosing, closing
+from contextvars import ContextVar
+from typing import Optional
 
 try:
     from google import genai
@@ -20,6 +24,24 @@ from ..structured import (
 )
 
 logger = logging.getLogger("ask_ai")
+
+
+# Closing the outer GenAI iterator alone can leave its nested SSE response open.
+# Capture only the response opened during this stream's first read.
+_pending_stream: ContextVar[Optional[AsyncExitStack]] = ContextVar("google_stream", default=None)
+_sync_pending_stream: ContextVar[Optional[ExitStack]] = ContextVar("google_sync_stream", default=None)
+
+
+def _register_sync_response(response) -> None:
+    stack = _sync_pending_stream.get()
+    if stack is not None:
+        stack.callback(response.close)
+
+
+async def _register_response(response) -> None:
+    stack = _pending_stream.get()
+    if stack is not None:
+        stack.push_async_callback(response.aclose)
 
 
 class GoogleProvider(BaseProvider):
@@ -53,13 +75,25 @@ class GoogleProvider(BaseProvider):
         timeout = config.extra.get("timeout")
         if timeout is None:
             timeout = 30
-        return max(0, round(float(timeout) * 1000))
+        return max(1, round(float(timeout) * 1000))
 
     def _create_client(self, timeout_ms: int):
+        # Pin the public HTTPX client so installing aiohttp cannot bypass our
+        # response-close hook or change the SDK's retry and redirect behavior.
+        if getattr(genai, "__version__", "").startswith("3."):
+            import httpx2 as http
+        else:
+            import httpx as http
+        self._stream_client = http.AsyncClient(
+            event_hooks={"response": [_register_response]}, follow_redirects=False,
+            timeout=timeout_ms / 1000,
+        )
         return genai.Client(
             api_key=self.api_key,
             http_options=genai.types.HttpOptions(
                 timeout=timeout_ms,
+                client_args={"event_hooks": {"response": [_register_sync_response]}},
+                httpx_async_client=self._stream_client,
                 retry_options=genai.types.HttpRetryOptions(attempts=1),
             ),
         )
@@ -71,9 +105,12 @@ class GoogleProvider(BaseProvider):
 
     async def aclose(self) -> None:
         """Close the asynchronous Google SDK client."""
-        if hasattr(self, "client"):
-            await self.client.aio.aclose()
-            self.close()
+        async with AsyncExitStack() as stack:
+            stack.callback(self.close)
+            if hasattr(self, "_stream_client"):
+                stack.push_async_callback(self._stream_client.aclose)
+            if hasattr(self, "client"):
+                await self.client.aio.aclose()
 
     # ─── Message and request helpers ───────────────────────
 
@@ -88,9 +125,9 @@ class GoogleProvider(BaseProvider):
             if role == "system":
                 system_instruction = content
             elif role == "user":
-                gemini_messages.append({"role": "user", "parts": [content]})
+                gemini_messages.append({"role": "user", "parts": [{"text": content}]})
             elif role == "assistant":
-                gemini_messages.append({"role": "model", "parts": [content]})
+                gemini_messages.append({"role": "model", "parts": [{"text": content}]})
 
         return gemini_messages, system_instruction
 
@@ -100,6 +137,8 @@ class GoogleProvider(BaseProvider):
             "max_output_tokens": config.max_tokens,
             "temperature": config.temperature,
             "top_p": config.top_p,
+            "frequency_penalty": config.frequency_penalty,
+            "presence_penalty": config.presence_penalty,
             "stop_sequences": config.stop,
             "system_instruction": system_instruction,
             "http_options": {
@@ -107,11 +146,15 @@ class GoogleProvider(BaseProvider):
                 "retry_options": {"attempts": 1},
             },
         }
+        # Newer SDKs can silently request a continuation for truncated text.
+        fields = getattr(getattr(getattr(genai, "types", None), "GenerateContentConfig", None), "model_fields", {})
+        if "automatic_continuation" in fields:
+            values["automatic_continuation"] = False
         response_model = config.extra.get("response_model")
         schema = strict_json_schema(response_model) if response_model is not None else None
         if schema is not None:
             values["response_mime_type"] = "application/json"
-            values["response_schema"] = schema
+            values["response_json_schema"] = schema
         return {
             key: value
             for key, value in values.items()
@@ -152,12 +195,13 @@ class GoogleProvider(BaseProvider):
                 fallback_request = dict(request)
                 fallback_config = dict(request["config"])
                 fallback_config.pop("response_mime_type", None)
-                fallback_config.pop("response_schema", None)
+                fallback_config.pop("response_json_schema", None)
                 fallback_request["config"] = fallback_config
                 response = call_with_schema_fallback(
                     self.client.models.generate_content,
                     request,
                     fallback_request,
+                    budget=config._budget,
                 )
             else:
                 response = self.client.models.generate_content(**request)
@@ -165,21 +209,31 @@ class GoogleProvider(BaseProvider):
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
 
+    def _sync_chunks(self, request):
+        with ExitStack() as stack:
+            token = _sync_pending_stream.set(stack)
+            try:
+                chunks = self.client.models.generate_content_stream(**request)
+                if callable(getattr(chunks, "close", None)):
+                    stack.callback(chunks.close)
+                iterator = iter(chunks)
+                first = next(iterator, None)
+            finally:
+                _sync_pending_stream.reset(token)
+            if first is not None:
+                yield first
+                yield from iterator
+
     def _send_request_stream(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[str]:
         try:
             contents, request = self._request_args(messages, config)
             if not contents:
                 return
 
-            chunks = self.client.models.generate_content_stream(**request)
-            try:
+            with closing(self._sync_chunks(request)) as chunks:
                 for chunk in chunks:
                     if chunk.text:
                         yield chunk.text
-            finally:
-                close = getattr(chunks, "close", None)
-                if callable(close):
-                    close()
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e
 
@@ -189,9 +243,8 @@ class GoogleProvider(BaseProvider):
             if not contents:
                 return
 
-            chunks = self.client.models.generate_content_stream(**request)
             index = 0
-            try:
+            with closing(self._sync_chunks(request)) as chunks:
                 for chunk in chunks:
                     if chunk.text:
                         yield TextDelta(text=chunk.text, index=index)
@@ -199,10 +252,6 @@ class GoogleProvider(BaseProvider):
                     usage = self._usage(chunk)
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
-            finally:
-                close = getattr(chunks, "close", None)
-                if callable(close):
-                    close()
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e
 
@@ -229,18 +278,37 @@ class GoogleProvider(BaseProvider):
                 fallback_request = dict(request)
                 fallback_config = dict(request["config"])
                 fallback_config.pop("response_mime_type", None)
-                fallback_config.pop("response_schema", None)
+                fallback_config.pop("response_json_schema", None)
                 fallback_request["config"] = fallback_config
                 response = await call_with_schema_fallback_async(
                     self.client.aio.models.generate_content,
                     request,
                     fallback_request,
+                    budget=config._budget,
                 )
             else:
                 response = await self.client.aio.models.generate_content(**request)
             return Response(text=response.text or "", usage=self._usage(response))
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
+
+    async def _async_chunks(self, request):
+        async with AsyncExitStack() as stack:
+            token = _pending_stream.set(stack)
+            try:
+                chunks = self.client.aio.models.generate_content_stream(**request)
+                if inspect.isawaitable(chunks):
+                    chunks = await chunks
+                if callable(getattr(chunks, "aclose", None)):
+                    stack.push_async_callback(chunks.aclose)
+                iterator = aiter(chunks)
+                first = await anext(iterator, None)
+            finally:
+                _pending_stream.reset(token)
+            if first is not None:
+                yield first
+                async for chunk in iterator:
+                    yield chunk
 
     async def _send_request_stream_async(self, messages, config) -> AsyncIterator[str]:
         self._check_async_client_loop()
@@ -249,15 +317,10 @@ class GoogleProvider(BaseProvider):
             if not contents:
                 return
 
-            chunks = self.client.aio.models.generate_content_stream(**request)
-            try:
+            async with aclosing(self._async_chunks(request)) as chunks:
                 async for chunk in chunks:
                     if chunk.text:
                         yield chunk.text
-            finally:
-                close = getattr(chunks, "aclose", None)
-                if callable(close):
-                    await close()
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e
 
@@ -268,9 +331,8 @@ class GoogleProvider(BaseProvider):
             if not contents:
                 return
 
-            chunks = self.client.aio.models.generate_content_stream(**request)
             index = 0
-            try:
+            async with aclosing(self._async_chunks(request)) as chunks:
                 async for chunk in chunks:
                     if chunk.text:
                         yield TextDelta(text=chunk.text, index=index)
@@ -278,9 +340,5 @@ class GoogleProvider(BaseProvider):
                     usage = self._usage(chunk)
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
-            finally:
-                close = getattr(chunks, "aclose", None)
-                if callable(close):
-                    await close()
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e

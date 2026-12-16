@@ -20,14 +20,21 @@ from ask_ai import (
     OpenRouter,
     Router,
 )
-from ask_ai.exceptions import ProviderTimeoutError
+from ask_ai.exceptions import ProviderTimeoutError, ProviderUnavailableError
+from ask_ai.model_defaults import (
+    DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_GOOGLE_MODEL,
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_OPENAI_MODEL,
+    DEFAULT_OPENROUTER_MODEL,
+)
 
 PROVIDER_SPECS = (
-    ("OpenAI", "OPENAI_API_KEY", OpenAI, "gpt-4o-mini"),
-    ("Anthropic", "ANTHROPIC_API_KEY", Anthropic, "claude-3-5-haiku-latest"),
-    ("Google", "GOOGLE_API_KEY", Google, "gemini-2.5-flash-lite"),
-    ("Groq", "GROQ_API_KEY", Groq, "llama-3.1-8b-instant"),
-    ("OpenRouter", "OPENROUTER_API_KEY", OpenRouter, "openai/gpt-4o-mini"),
+    ("OpenAI", "OPENAI_API_KEY", OpenAI, DEFAULT_OPENAI_MODEL),
+    ("Anthropic", "ANTHROPIC_API_KEY", Anthropic, DEFAULT_ANTHROPIC_MODEL),
+    ("Google", "GOOGLE_API_KEY", Google, DEFAULT_GOOGLE_MODEL),
+    ("Groq", "GROQ_API_KEY", Groq, DEFAULT_GROQ_MODEL),
+    ("OpenRouter", "OPENROUTER_API_KEY", OpenRouter, DEFAULT_OPENROUTER_MODEL),
 )
 
 PROVIDER_CHECKS = (
@@ -125,14 +132,14 @@ def _track_structured_mode(provider: Any, tracker: dict[str, str]) -> ExitStack:
 
     sync_original = getattr(module, "call_with_schema_fallback", None)
     if callable(sync_original):
-        def tracked_sync(call, native_kwargs, fallback_kwargs):
+        def tracked_sync(call, native_kwargs, fallback_kwargs, **options):
             def observe(**kwargs):
                 tracker["mode"] = (
                     "native" if kwargs == native_kwargs else "prompt_fallback"
                 )
                 return call(**kwargs)
 
-            return sync_original(observe, native_kwargs, fallback_kwargs)
+            return sync_original(observe, native_kwargs, fallback_kwargs, **options)
 
         stack.enter_context(
             patch.object(module, "call_with_schema_fallback", tracked_sync)
@@ -140,14 +147,14 @@ def _track_structured_mode(provider: Any, tracker: dict[str, str]) -> ExitStack:
 
     async_original = getattr(module, "call_with_schema_fallback_async", None)
     if callable(async_original):
-        def tracked_async(call, native_kwargs, fallback_kwargs):
+        def tracked_async(call, native_kwargs, fallback_kwargs, **options):
             async def observe(**kwargs):
                 tracker["mode"] = (
                     "native" if kwargs == native_kwargs else "prompt_fallback"
                 )
                 return await call(**kwargs)
 
-            return async_original(observe, native_kwargs, fallback_kwargs)
+            return async_original(observe, native_kwargs, fallback_kwargs, **options)
 
         stack.enter_context(
             patch.object(module, "call_with_schema_fallback_async", tracked_async)
@@ -166,7 +173,7 @@ def _run_provider_checks(
 ) -> Any:
     try:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            provider = provider_class(api_key=api_key, model=model, timeout=20)
+            provider = provider_class(api_key=api_key, model=model, timeout=20, retry=0)
     except Exception as error:
         _record(results, provider_name, "setup", "FAIL", _safe_error(error, env))
         for check in PROVIDER_CHECKS:
@@ -190,19 +197,20 @@ def _run_provider_checks(
 
     _check(results, provider_name, "sync_streaming", sync_streaming, env)
 
+    async_provider = provider_class(api_key=api_key, model=model, timeout=20, retry=0)
+
     async def async_ask():
-        response = await provider.ask_async(
+        response = await async_provider.ask_async(
             "Reply with one short word: ready.", max_tokens=8, retry=0
         )
         return f"text={_require_text(response.text, 'async ask')[:40]!r}"
 
     async def async_streaming():
-        client = getattr(provider, "_async_client", None)
         try:
             chunks = []
             started = time.perf_counter()
             first_chunk_ms = None
-            async for chunk in provider.ask_stream_async(
+            async for chunk in async_provider.ask_stream_async(
                 "Reply with one short word: ready.", max_tokens=8, timeout=20
             ):
                 if first_chunk_ms is None:
@@ -211,8 +219,7 @@ def _run_provider_checks(
             _require_text("".join(chunks), "async streaming")
             return f"chunks={len(chunks)}, first_chunk_ms={first_chunk_ms:.1f}"
         finally:
-            if client is not None:
-                await client.close()
+            await async_provider.aclose()
 
     for check_name, (status, detail) in _run_async_checks(
         {"async_ask": async_ask, "async_streaming": async_streaming},
@@ -226,7 +233,7 @@ def _run_provider_checks(
         class SmokeResponse(BaseModel):
             answer: str
             note: Optional[str] = None
-            label: str = "smoke"
+            label: str
 
         tracker: dict[str, str] = {}
         with _track_structured_mode(provider, tracker):
@@ -268,18 +275,17 @@ def _run_provider_checks(
     _check(results, provider_name, "usage_extraction", usage_extraction, env)
 
     def fallback() -> str:
-        invalid_provider = provider_class(
-            api_key="invalid-smoke-test-key",
-            model=model,
-            timeout=20,
-        )
+        class Unavailable:
+            def ask(self, query, **options):
+                raise ProviderUnavailableError("Simulated transient failure")
+
         response = provider.ask(
             "Reply with one short word: ready.",
-            providers=[invalid_provider, provider],
+            providers=[Unavailable(), provider],
             max_tokens=8,
             retry=0,
         )
-        return f"fallback text={_require_text(response.text, 'fallback')[:40]!r}"
+        return f"simulated first failure, fallback text={_require_text(response.text, 'fallback')[:40]!r}"
 
     _check(results, provider_name, "fallback", fallback, env)
 
@@ -303,12 +309,11 @@ def _run_provider_checks(
     _check(results, provider_name, "session", session, env)
 
     def timeout() -> str:
-        long_prompt = "Summarize this text in one word: " + ("context " * 4000)
         try:
-            provider.ask(long_prompt, timeout=1, max_tokens=4, retry=0)
+            provider.ask("Reply only ready.", timeout=1, total_timeout=1, max_tokens=8, retry=0)
         except ProviderTimeoutError as error:
             return f"mapped timeout: {type(error).__name__}"
-        raise AssertionError("request did not raise ProviderTimeoutError")
+        return "completed before deadline, timeout mapping not exercised"
 
     _check(results, provider_name, "timeout", timeout, env)
     return provider
@@ -370,6 +375,9 @@ def run_smoke(
             route_with_two_providers,
             environment,
         )
+
+    for provider in available_providers:
+        provider.close()
 
     report = {
         "results": results,

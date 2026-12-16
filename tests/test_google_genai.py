@@ -83,9 +83,9 @@ def test_google_genai_sync_request_preserves_conversation_and_usage():
 
     assert request["model"] == "test-model"
     assert request["contents"] == [
-        {"role": "user", "parts": ["hello"]},
-        {"role": "model", "parts": ["hi"]},
-        {"role": "user", "parts": ["continue"]},
+        {"role": "user", "parts": [{"text": "hello"}]},
+        {"role": "model", "parts": [{"text": "hi"}]},
+        {"role": "user", "parts": [{"text": "continue"}]},
     ]
     assert request["config"]["system_instruction"] == "Be concise."
     assert request["config"]["http_options"]["timeout"] == 4000

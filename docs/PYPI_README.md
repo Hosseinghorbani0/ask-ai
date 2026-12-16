@@ -36,7 +36,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic and jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # secure media downloads
 python -m pip install "askai-python[all]"
 ```
@@ -47,15 +47,15 @@ Set the provider credential in an environment variable or pass `api_key=` to its
 
 | Provider | Import | Extra | Environment variable | Default model |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment required |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required |
 
-Azure also needs `AZURE_OPENAI_ENDPOINT`. Its deployment can be supplied as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`; `AZURE_OPENAI_API_VERSION` defaults to `2024-06-01`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` is optional for local servers.
+Azure also needs `AZURE_OPENAI_ENDPOINT`. Its deployment can be supplied as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`; `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` is optional for local servers.
 
 `capabilities()` describes declared provider/model features. It does not guarantee availability for a particular model or account. In particular, vision input and tool-call execution are not general request features.
 
@@ -75,9 +75,11 @@ The public methods are `ask()` (sync), `ask_async()` (async), `ask_stream()` (sy
 
 ## Request options and reliability
 
-Set options per request or via `provider.advanced(...)`. Common options include `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `system_message` (also `system` or `prompt`), `timeout`, `total_timeout`, `retry`, `json`, `response_model`, `validation_retries`, `output_type`, `clean`, `strip`, `code`, and `strict_options`.
+Constructor defaults can be overridden by `provider.advanced(...)`, then by session defaults, then request options. Explicit keywords take precedence over `config=AdvancedConfig(...)` in the same layer. Common options include `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `system_message` (also `system` or `prompt`), `timeout`, `total_timeout`, `retry`, `json`, `response_model`, `validation_retries`, `output_type`, `clean`, `strip`, `code`, and `strict_options`.
 
-Unknown options warn by default; `strict_options=True` raises `ValueError`. Provider support for individual options varies. `timeout` limits an individual provider call; `total_timeout` is one absolute deadline shared across retries and fallback. Async calls are cancellation-bounded; sync calls are best-effort and cannot interrupt a blocking provider call, so expiry is checked when control returns. Retry defaults to 2 additional attempts for transient failures, honors `Retry-After` with a 30-second clamp, and does not retry non-retryable errors. With `providers`, the default total call budget is `len(providers) + retry` (one initial call per provider, plus the retry budget); `max_attempts` can lower this cap and is valid only with `providers`/`fallback`. Retry/fallback requests can incur additional charges. A stream is not retried after chunks have been yielded.
+Unknown options warn by default. `strict_options=True` raises `ValueError`. `timeout` limits a provider call. `total_timeout` sets a shared deadline across retries and fallback. Sync calls check expiry on return. Async calls support cancellation. Valid `Retry-After` hints take priority over the 30-second local backoff cap.
+
+Set `max_attempts=1` to limit the entire operation to one generation dispatch. Network retries, validation retries, provider changes and native-to-prompt resends share the same cap. Normal text defaults to `1 + retry` attempts or `len(providers) + retry` for fallback, with `retry=2`. Structured requests add one schema slot and `validation_retries`. Router uses its own ceiling and disables nested network retries. Streaming requests reject structured validation and cannot retry after output begins.
 
 Fallback can be requested with `providers=[OpenAI, Groq]`. `Router` provides policy-based selection and a `max_attempts` budget. See the [full guide](https://github.com/Hosseinghorbani0/ask-ai#retries-fallback-and-routing) for examples.
 
@@ -117,7 +119,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Some providers implement generated image/audio responses using `output_type="image"` or `"audio"`; availability varies by provider and model. Image input for vision is not currently exposed by the request API. Secure media downloads require the `httpx` extra; downloads require HTTPS, reject redirects and non-public DNS answers by default, and enforce a 25 MiB limit and 30-second timeout. `MediaPolicy` can further restrict allowed hosts and MIME types.
+Text requests never run media tools. Supply `output_type="image"` or `"audio"` and `media_model` explicitly on OpenAI or Azure. OpenRouter supports image generation with an explicit image model. Pillow-based media helpers require Python 3.11+. The `all` extra skips Pillow on Python 3.10. Image input for vision is not currently exposed by the request API. Secure media downloads require the `httpx` extra. Downloads require HTTPS, reject redirects and non-public DNS answers by default, and enforce a 25 MiB limit and 30-second timeout. `MediaPolicy` can further restrict allowed hosts and MIME types.
 
 `provider.session()` provides optional in-memory conversation history; it is not persisted. Providers support `close()`/`aclose()` and sync/async context managers. An async client belongs to the event loop that first uses it; create one provider per loop.
 

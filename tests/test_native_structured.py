@@ -140,7 +140,7 @@ def test_native_schema_request_uses_provider_parameter_and_strict_schema(provide
 
     if provider_class is GoogleProvider:
         assert request["response_mime_type"] == "application/json"
-        assert request["response_schema"] == schema
+        assert request["response_json_schema"] == schema
     elif provider_class is AnthropicProvider:
         assert request["output_config"]["format"] == {
             "type": "json_schema",
@@ -180,11 +180,8 @@ def test_schema_derivation_supports_dataclass_typeddict_and_explicit_schema():
             "required": ["name"],
         }
     )
-    assert schema["required"] == ["name", "alias"]
-    assert schema["properties"]["alias"]["anyOf"] == [
-        {"type": "string"},
-        {"type": "null"},
-    ]
+    # An omitted alias is valid, but an explicit null must stay invalid.
+    assert schema is None
     assert (
         strict_json_schema(
             {
@@ -234,7 +231,7 @@ def test_native_structured_request_and_unsupported_fallback(provider_class, stat
     assert response.text == '{"name":"Ada","nickname":null}'
     if provider_class is GoogleProvider:
         assert calls[0]["config"]["response_mime_type"] == "application/json"
-        assert "response_schema" not in calls[1]["config"]
+        assert "response_json_schema" not in calls[1]["config"]
     elif provider_class is AnthropicProvider:
         assert calls[0]["output_config"]["format"]["type"] == "json_schema"
         assert "output_config" not in calls[1]
@@ -285,7 +282,7 @@ def test_auth_rate_limit_and_server_errors_never_trigger_prompt_fallback(
 
     assert len(calls) == 1
     if provider_class is GoogleProvider:
-        assert "response_schema" in calls[0]["config"]
+        assert "response_json_schema" in calls[0]["config"]
     elif provider_class is AnthropicProvider:
         assert "output_config" in calls[0]
     else:
@@ -344,7 +341,7 @@ def test_google_native_schema_parameter():
     )
 
     assert kwargs["config"]["response_mime_type"] == "application/json"
-    assert kwargs["config"]["response_schema"] == strict_json_schema(Contact)
+    assert kwargs["config"]["response_json_schema"] == strict_json_schema(Contact)
 
 
 def test_native_schema_fallback_works_in_async_openai_path():

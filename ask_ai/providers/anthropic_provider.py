@@ -23,6 +23,8 @@ logger = logging.getLogger("ask_ai")
 
 
 class AnthropicProvider(BaseProvider):
+    unsupported_options = frozenset({"frequency_penalty", "presence_penalty"})
+
     def capabilities(self) -> Capabilities:
         return Capabilities(
             streaming=True,
@@ -44,6 +46,7 @@ class AnthropicProvider(BaseProvider):
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
         )
+        self._disable_redirects(self.client)
         self._async_client = None
 
     @property
@@ -55,6 +58,7 @@ class AnthropicProvider(BaseProvider):
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,
             )
+            self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
 
@@ -125,13 +129,12 @@ class AnthropicProvider(BaseProvider):
                     self.client.messages.create,
                     kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = self.client.messages.create(**kwargs)
 
-            text_content = ""
-            if response.content:
-                text_content = response.content[0].text
+            text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
                 text=text_content,
@@ -183,13 +186,12 @@ class AnthropicProvider(BaseProvider):
                     self.async_client.messages.create,
                     kwargs,
                     fallback_kwargs,
+                    budget=config._budget,
                 )
             else:
                 response = await self.async_client.messages.create(**kwargs)
 
-            text_content = ""
-            if response.content:
-                text_content = response.content[0].text
+            text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
                 text=text_content,

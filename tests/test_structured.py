@@ -132,3 +132,82 @@ def test_release_version_is_0_7_0():
     import ask_ai
 
     assert ask_ai.__version__ == "0.7.0"
+
+
+
+@dataclass
+class Envelope:
+    users: list[UserDict]
+    pair: tuple[int, str]
+    enabled: bool = True
+
+
+def test_nested_types_tuple_schema_and_defaults():
+    from ask_ai.structured import json_schema_for_model, strict_json_schema
+
+    result = parse_structured('{"users":[{"name":"Ada"}],"pair":[1,"x"]}', Envelope)
+    assert result == Envelope([{"name":"Ada"}], (1,"x"), True)
+    schema = json_schema_for_model(Envelope)["properties"]["pair"]
+    assert schema["prefixItems"] == [{"type":"integer"}, {"type":"string"}]
+    assert schema["minItems"] == schema["maxItems"] == 2
+    assert strict_json_schema(Envelope) is None
+
+
+@pytest.mark.parametrize("bad", [
+    '{"users":[{"name":1}],"pair":[1,"a"]}', '{"users":[{}],"pair":[1,"a"]}',
+    '{"users":[],"pair":[true,"a"]}', '{"users":[],"pair":[1,"a"],"enabled":null}',
+    '{"users":[],"pair":[1]}', '{"users":[],"pair":[1,2]}'
+])
+def test_nested_invalid_values_are_validation_errors(bad):
+    with pytest.raises(StructuredValidationError):
+        parse_structured(bad, Envelope)
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "not-json"])
+def test_non_json_values_rejected(bad):
+    with pytest.raises(StructuredValidationError):
+        parse_structured(bad, {})
+
+
+def test_nonnullable_default_not_widened_to_null():
+    from ask_ai.structured import strict_json_schema
+
+    @dataclass
+    class Defaults:
+        number: int = 42
+
+    assert strict_json_schema(Defaults) is None
+    assert parse_structured("{}", Defaults).number == 42
+    with pytest.raises(StructuredValidationError):
+        parse_structured('{"number":null}', Defaults)
+
+
+
+def test_nested_pydantic_in_dataclass():
+    from pydantic import BaseModel
+
+    class Value(BaseModel):
+        number: int
+
+    @dataclass
+    class Message:
+        item: Value
+
+    result = parse_structured('{"item":{"number":1}}', Message)
+    assert result.item.number == 1
+    with pytest.raises(StructuredValidationError):
+        parse_structured('{"item":{"number":null}}', Message)
+
+
+def test_parsed_is_validated_once():
+    calls = []
+
+    class Model:
+        @classmethod
+        def model_validate(cls, value):
+            calls.append(value)
+            return value
+
+    response = Response('{"answer":42}', response_model=Model)
+    assert response.parsed == response.parsed == {"answer":42}
+    assert calls == [{"answer":42}]

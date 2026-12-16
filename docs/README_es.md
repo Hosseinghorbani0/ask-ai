@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic y jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # descargas multimedia seguras
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ Configura las credenciales en el entorno o pasa `api_key=` al crear el proveedor
 
 | Proveedor | Importación | Extra | Variable de entorno | Modelo predeterminado |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Se requiere el nombre del deployment |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | Compatible con OpenAI | `OpenAICompatibleProvider` | `openai` | Ninguna (opcional) | Obligatorio al crear |
 
-Azure también requiere `AZURE_OPENAI_ENDPOINT`; indica el deployment como `model=` o mediante `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` tiene como valor predeterminado `2024-06-01`. El proveedor compatible requiere `base_url` HTTP(S) absoluto y un modelo; `api_key` puede omitirse para endpoints locales.
+Azure también requiere `AZURE_OPENAI_ENDPOINT`; indica el deployment como `model=` o mediante `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` tiene como valor predeterminado `2024-10-21`. El proveedor compatible requiere `base_url` HTTP(S) absoluto y un modelo; `api_key` puede omitirse para endpoints locales.
 
 `capabilities()` devuelve las capacidades declaradas para texto, streaming, streaming asíncrono, salida estructurada, llamadas a herramientas, generación de imágenes/audio y visión. No garantiza que un modelo o una cuenta concretos tengan habilitada cada función. La ejecución de herramientas y la entrada de visión no se exponen como funciones generales de solicitud.
 
@@ -125,7 +125,7 @@ La compatibilidad depende del proveedor y del modelo. Las opciones desconocidas 
 
 ## Reintentos, alternativas y enrutamiento
 
-Por defecto se realizan dos reintentos ante fallos transitorios reintentables (hasta tres intentos). Los errores de solicitud inválida y autenticación no se reintentan. Se respeta `Retry-After` con un límite de 30 segundos. `timeout` limita una llamada; `total_timeout` es un límite absoluto compartido entre reintentos y alternativas. Las llamadas async están limitadas por cancelación; las sync son de mejor esfuerzo y no pueden interrumpir una llamada bloqueante del proveedor, por lo que el vencimiento se comprueba al recuperar el control.
+Por defecto se permiten dos reintentos por fallos transitorios. La espera local tiene un límite de 30 segundos. Se respeta un `Retry-After` mayor. `timeout` limita cada llamada y `total_timeout` cubre toda la operación. Las llamadas síncronas comprueban el plazo al volver.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-La cadena de alternativas solo avanza ante errores reintentables. Con `providers`, el presupuesto total predeterminado es `len(providers) + retry`; `max_attempts` puede reducir ese límite y solo es válido con `providers`/`fallback`. `Router` permite elegir según políticas y limita el total mediante `max_attempts`. Reintentar o recurrir a alternativas puede generar cargos adicionales; usa un plazo global y pocos reintentos para controlar coste y latencia. Un stream no se reintenta después de emitir fragmentos.
+`max_attempts=1` limita la operación a una solicitud de generación. Los reintentos, el cambio de proveedor, el reenvío sin esquema nativo y la corrección de respuestas comparten el límite. Para texto con alternativas se permiten por defecto `len(providers) + retry` intentos. `Router` aplica su propio límite. No se reintenta después de emitir datos.
 
 ## Salida estructurada
 
@@ -168,7 +168,7 @@ Usa `ask_async()` y `ask_stream_async()` con `await` y `async for`. Los eventos 
 
 ## Generación multimedia y descargas seguras
 
-Algunos proveedores implementan generación de imágenes o audio mediante `output_type="image"` o `"audio"`; la disponibilidad depende del proveedor y del modelo. La API no acepta actualmente imágenes como entrada de visión.
+Para generar contenido multimedia en OpenAI o Azure, indica `output_type` y `media_model`. OpenRouter requiere un modelo de imagen explícito. Las solicitudes de texto no activan herramientas multimedia. No se admite la entrada de imágenes.
 
 Las descargas seguras requieren el extra `httpx`. Por defecto exigen HTTPS, rechazan redirecciones y direcciones DNS no públicas, limitan los datos a 25 MiB y el tiempo a 30 segundos. Se pueden restringir hosts y tipos MIME:
 

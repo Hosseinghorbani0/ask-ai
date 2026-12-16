@@ -213,7 +213,10 @@ def test_chat_provider_stream_events_include_usage(provider_class):
     assert events[0].text == "hello"
     assert events[1].input_tokens == 12
     assert events[1].output_tokens == 7
-    assert request["stream_options"] == {"include_usage": True}
+    if provider_class is GroqProvider:
+        assert "stream_options" not in request
+    else:
+        assert request["stream_options"] == {"include_usage": True}
 
 
 @pytest.mark.parametrize("provider_class", CHAT_PROVIDER_CLASSES)
@@ -264,7 +267,10 @@ def test_chat_provider_async_stream_events_include_usage(provider_class):
     assert events[0].text == "hello"
     assert events[1].input_tokens == 12
     assert events[1].output_tokens == 7
-    assert request["stream_options"] == {"include_usage": True}
+    if provider_class is GroqProvider:
+        assert "stream_options" not in request
+    else:
+        assert request["stream_options"] == {"include_usage": True}
 
 
 @pytest.mark.parametrize("provider_class", (AnthropicProvider, GoogleProvider))

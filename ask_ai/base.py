@@ -9,13 +9,15 @@ import weakref
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import aclosing
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional, Union
 
+from ._budget import RequestBudget, count
 from .capabilities import Capabilities
-from .config import CONFIG_OPTION_NAMES, AdvancedConfig, validate_option_names
+from .config import CONFIG_OPTION_NAMES, AdvancedConfig, expand_options, validate_option_names
 from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate
 from .exceptions import (
     MediaTypeNotSupportedError,
@@ -60,13 +62,15 @@ def _retry_after_seconds(error: Exception) -> Optional[float]:
             seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return None
-    return min(MAX_RETRY_DELAY, max(0.0, seconds))
+    return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def _retry_delay(error: Exception, attempts: int) -> float:
-    exponential = min(2**attempts + random.uniform(0, 1), MAX_RETRY_DELAY)
+    exponential = min(2**min(attempts, 5) + random.uniform(0, 1), MAX_RETRY_DELAY)
     retry_after = _retry_after_seconds(error)
-    return min(MAX_RETRY_DELAY, max(exponential, retry_after or 0.0))
+    if retry_after is not None and retry_after > threading.TIMEOUT_MAX:
+        raise ProviderTimeoutError("Retry-After exceeds the supported wait time.") from error
+    return max(exponential, retry_after or 0.0)
 
 
 class Response:
@@ -114,7 +118,10 @@ class Response:
         if self.response_model is None:
             raise ValueError("No response_model was specified for this request.")
         from .structured import parse_structured
-        return parse_structured(self._raw_text, self.response_model)
+        if getattr(self, "_parsed_model", None) is not self.response_model:
+            self._parsed_value = parse_structured(self._raw_text, self.response_model)
+            self._parsed_model = self.response_model
+        return self._parsed_value
 
     @property
     def json(self) -> JSONValue:
@@ -149,12 +156,22 @@ class Response:
                 f.write(self.text)
 
 
+async def close_async_resource(resource: Any) -> None:
+    """SDK streams expose either aclose() or an awaitable close()."""
+    close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
+    if callable(close):
+        result = close()
+        if hasattr(result, "__await__"):
+            await result
+
+
 class BaseProvider:
     """
     Abstract base class for all AI providers.
     Implements the core 'ask' logic and configuration management.
     """
     option_names = frozenset()
+    unsupported_options: frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -164,6 +181,7 @@ class BaseProvider:
         strict_options: bool = False,
         **kwargs,
     ):
+        kwargs = expand_options(kwargs)
         self.strict_options = strict_options
         self._validate_option_names(kwargs, CONFIG_OPTION_NAMES | self.option_names, strict_options)
         # Zero-Config: Try env var if key not provided
@@ -176,6 +194,13 @@ class BaseProvider:
             f"ask_ai_retry_count_{id(self)}", default=None
         )
         self._async_client_loop_ref = None
+
+    @staticmethod
+    def _disable_redirects(client: Any) -> None:
+        # SDK-managed HTTPX clients often replay POST bodies on 307/308 by default.
+        transport = getattr(client, "_client", None)
+        if hasattr(transport, "follow_redirects"):
+            transport.follow_redirects = False
 
     def _check_async_client_loop(self) -> None:
         try:
@@ -201,12 +226,7 @@ class BaseProvider:
     async def aclose(self) -> None:
         """Close the provider's asynchronous client, if it has one."""
         client = getattr(self, "_async_client", None)
-        if client is not None:
-            close = getattr(client, "aclose", None) or getattr(client, "close", None)
-            if callable(close):
-                result = close()
-                if hasattr(result, "__await__"):
-                    await result
+        await close_async_resource(client)
         self.close()
 
     def __enter__(self):
@@ -255,17 +275,19 @@ class BaseProvider:
         strict_options: Optional[bool] = None,
         **kwargs,
     ):
+        kwargs = expand_options(kwargs)
         strict = (
             getattr(self, "strict_options", False)
             if strict_options is None
             else strict_options
         )
-        validate_option_names(kwargs, {"max_messages", "strict_options"}, strict)
+        validate_option_names(kwargs, CONFIG_OPTION_NAMES | self.option_names | {"max_messages"}, strict)
         from .session import ConversationSession
         return ConversationSession(
             self,
             max_messages=max_messages,
             strict_options=strict,
+            defaults=AdvancedConfig(**kwargs),
         )
 
     def capabilities(self) -> Capabilities:
@@ -276,9 +298,10 @@ class BaseProvider:
         usage = getattr(response, "usage", None)
         if isinstance(usage, dict):
             usage = Usage(**usage)
+        model = response._kwargs.get("media_model", self.model) if response.media is not None else self.model
         metadata = ResponseMetadata(
             provider=self.__class__.__name__,
-            model=self.model,
+            model=model,
             latency_ms=(time.perf_counter() - started_at) * 1000,
             retry_count=retry_count,
             usage=usage,
@@ -287,7 +310,7 @@ class BaseProvider:
         response.metadata = metadata
         for middleware in getattr(self, "_middleware", []):
             metadata = ResponseMetadata(
-                **{**metadata.__dict__, "estimated_cost": middleware.cost(self.model, usage)}
+                **{**metadata.__dict__, "estimated_cost": middleware.cost(model, usage) if response.media is None else None}
             )
             response.metadata = metadata
             middleware.emit({"type": "completed", "metadata": metadata, "response": response})
@@ -361,13 +384,14 @@ class BaseProvider:
                     }
                 )
                 retry_count += getattr(self, "_retry_count", 0)
+                self._retry_count = 0
                 if response_model is None:
                     return self._attach_metadata(response, started_at, retry_count)
                 response.response_model = response_model
                 try:
                     response.parsed
                 except StructuredValidationError as error:
-                    if attempt == validation_retries:
+                    if attempt == validation_retries or not self._can_attempt(config):
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
@@ -411,13 +435,14 @@ class BaseProvider:
                     }
                 )
                 retry_count += getattr(self, "_retry_count", 0)
+                self._retry_count = 0
                 if response_model is None:
                     return self._attach_metadata(response, started_at, retry_count)
                 response.response_model = response_model
                 try:
                     response.parsed
                 except StructuredValidationError as error:
-                    if attempt == validation_retries:
+                    if attempt == validation_retries or not self._can_attempt(config):
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
@@ -441,18 +466,11 @@ class BaseProvider:
         Update global advanced settings for this instance.
         Merges new settings with existing ones.
         """
+        kwargs = expand_options(kwargs)
         strict = kwargs.pop("strict_options", self.strict_options)
         self._validate_option_names(kwargs, CONFIG_OPTION_NAMES | self.option_names, strict)
-        new_conf = AdvancedConfig(**kwargs)
-        for k, v in new_conf.__dict__.items():
-            if k in ('extra', '_safe_mode_provided'):
-                continue
-            if k == 'safe_mode' and not new_conf._safe_mode_provided:
-                continue
-            if v is not None:
-                setattr(self.config, k, v)
-        if new_conf.extra:
-            self.config.extra.update(new_conf.extra)
+        self.strict_options = strict
+        self.config = self.config.merge(AdvancedConfig(**kwargs))
 
     # ─── Sync API ───────────────────────────────────────────
 
@@ -471,6 +489,8 @@ class BaseProvider:
             errors = []
             last_error = None
             for p, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
@@ -485,7 +505,7 @@ class BaseProvider:
                     p_inst = p
                 try:
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, p_inst
                     )
                     response = p_inst.ask(query, **attempt_options)
                     self._ensure_fallback_deadline(fallback_deadline)
@@ -504,16 +524,12 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
-        output_type = kwargs.get('output_type')
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT)) or 0
-        )
-        response_model = kwargs.get('response_model')
-        validation_retries = int(kwargs.get("validation_retries", 0) or 0)
+        output_type = final_config.extra.get('output_type')
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
+        response_model = final_config.extra.get('response_model')
+        validation_retries = final_config.extra.get("validation_retries", 0)
 
         started_at = time.perf_counter()
         return self._execute_response(
@@ -535,6 +551,8 @@ class BaseProvider:
             errors = []
             last_error = None
             for p, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
@@ -550,7 +568,7 @@ class BaseProvider:
                 try:
                     emitted = False
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, p_inst
                     )
                     for chunk in self._iter_fallback_stream(
                         p_inst.ask_stream(query, **attempt_options), fallback_deadline
@@ -572,14 +590,9 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
-        final_config = self._build_final_config(kwargs)
+        final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT))
-            or 0
-        )
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         yield from self._iter_with_retry(
             lambda: self._send_request_stream(messages, final_config),
             retry,
@@ -598,12 +611,14 @@ class BaseProvider:
             )
             last_error = None
             for provider, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 emitted = False
                 try:
                     provider_instance = provider() if isinstance(provider, type) else provider
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, provider_instance
                     )
                     for event in self._iter_fallback_stream(
                         provider_instance.ask_stream_events(query, **attempt_options),
@@ -634,17 +649,12 @@ class BaseProvider:
                 yield last_error
             return
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         emitted_chunks = 0
         text_parts = []
         usage = None
-        final_config = self._build_final_config(kwargs)
+        final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT))
-            or 0
-        )
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         try:
             for event in self._iter_with_retry(
                 lambda: self._send_request_stream_events(messages, final_config),
@@ -684,6 +694,8 @@ class BaseProvider:
             errors = []
             last_error = None
             for p, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
@@ -698,7 +710,7 @@ class BaseProvider:
                     p_inst = p
                 try:
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, p_inst
                     )
                     if fallback_deadline is None:
                         response = await p_inst.ask_async(query, **attempt_options)
@@ -729,16 +741,12 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
-        output_type = kwargs.get('output_type')
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT)) or 0
-        )
-        response_model = kwargs.get('response_model')
-        validation_retries = int(kwargs.get("validation_retries", 0) or 0)
+        output_type = final_config.extra.get('output_type')
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
+        response_model = final_config.extra.get('response_model')
+        validation_retries = final_config.extra.get("validation_retries", 0)
 
         started_at = time.perf_counter()
         return await self._execute_response_async(
@@ -760,6 +768,8 @@ class BaseProvider:
             errors = []
             last_error = None
             for p, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 if isinstance(p, type):
                     try:
@@ -775,14 +785,15 @@ class BaseProvider:
                 try:
                     emitted = False
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, p_inst
                     )
-                    async for chunk in self._aiter_fallback_stream(
+                    async with aclosing(self._aiter_fallback_stream(
                         p_inst.ask_stream_async(query, **attempt_options),
                         fallback_deadline,
-                    ):
-                        emitted = True
-                        yield chunk
+                    )) as stream:
+                        async for chunk in stream:
+                            emitted = True
+                            yield chunk
                     return
                 except Exception as e:
                     if emitted or not self._is_retryable_error(e):
@@ -798,21 +809,17 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
-        final_config = self._build_final_config(kwargs)
+        final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT))
-            or 0
-        )
-        async for chunk in self._aiter_with_retry(
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
+        async with aclosing(self._aiter_with_retry(
             lambda: self._send_request_stream_async(messages, final_config),
             retry,
             deadline=self._create_deadline(final_config),
             config=final_config,
-        ):
-            yield chunk
+        )) as stream:
+            async for chunk in stream:
+                yield chunk
 
     async def ask_stream_events_async(self, query: str, **kwargs) -> AsyncIterator[Any]:
         """Yield typed events while preserving the legacy async text stream API."""
@@ -825,32 +832,35 @@ class BaseProvider:
             )
             last_error = None
             for provider, retry in fallback_plan:
+                if not fallback_options["_budget"].available:
+                    break
                 self._ensure_fallback_deadline(fallback_deadline)
                 emitted = False
                 try:
                     provider_instance = provider() if isinstance(provider, type) else provider
                     attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry
+                        fallback_options, fallback_deadline, retry, provider_instance
                     )
-                    async for event in self._aiter_fallback_stream(
+                    async with aclosing(self._aiter_fallback_stream(
                         provider_instance.ask_stream_events_async(
                             query, **attempt_options
                         ),
                         fallback_deadline,
-                    ):
-                        if isinstance(event, Error):
-                            if not emitted and event.emitted_chunks == 0:
-                                if not self._is_retryable_error(event.error):
-                                    yield event
-                                    return
-                                last_error = event
-                                break
+                    )) as stream:
+                        async for event in stream:
+                            if isinstance(event, Error):
+                                if not emitted and event.emitted_chunks == 0:
+                                    if not self._is_retryable_error(event.error):
+                                        yield event
+                                        return
+                                    last_error = event
+                                    break
+                                yield event
+                                return
+                            emitted = True
                             yield event
+                        else:
                             return
-                        emitted = True
-                        yield event
-                    else:
-                        return
                 except Exception as error:
                     if emitted:
                         raise
@@ -863,44 +873,47 @@ class BaseProvider:
                 yield last_error
             return
 
-        if "max_attempts" in kwargs:
-            raise ValueError("max_attempts is only valid when providers/fallback is configured.")
         emitted_chunks = 0
         text_parts = []
         usage = None
-        final_config = self._build_final_config(kwargs)
+        final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
-        retry = int(
-            kwargs.get("retry", final_config.extra.get("retry", DEFAULT_RETRY_COUNT))
-            or 0
-        )
+        retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         try:
-            async for event in self._aiter_with_retry(
+            async with aclosing(self._aiter_with_retry(
                 lambda: self._send_request_stream_events_async(messages, final_config),
                 retry,
                 deadline=self._create_deadline(final_config),
                 config=final_config,
-            ):
-                if isinstance(event, TextDelta):
-                    emitted_chunks += 1
-                    text_parts.append(event.text)
-                    yield event
-                elif isinstance(event, UsageUpdate):
-                    usage = event
-                    yield event
-                elif isinstance(event, ToolCall):
-                    yield event
-                else:
-                    yield event
+            )) as stream:
+                async for event in stream:
+                    if isinstance(event, TextDelta):
+                        emitted_chunks += 1
+                        text_parts.append(event.text)
+                        yield event
+                    elif isinstance(event, UsageUpdate):
+                        usage = event
+                        yield event
+                    elif isinstance(event, ToolCall):
+                        yield event
+                    else:
+                        yield event
             yield Completed(response=Response(text="".join(text_parts)), usage=usage)
         except Exception as error:
             yield Error(error=error, emitted_chunks=emitted_chunks)
 
     # ─── Config Helpers ─────────────────────────────────────
 
-    def _build_final_config(self, kwargs: dict[str, Any]) -> AdvancedConfig:
+    def _validate_media_config(self, config: AdvancedConfig) -> None:
+        """Provider hook for validating explicit generation before a paid request."""
+
+    def _build_final_config(
+        self, kwargs: dict[str, Any], *, streaming: bool = False,
+        defaults: Optional[AdvancedConfig] = None,
+    ) -> AdvancedConfig:
         """Build final config by merging global config with per-request kwargs."""
-        options = dict(kwargs)
+        options = expand_options(kwargs)
+        parent = options.pop("_budget", None)
         strict = options.pop("strict_options", getattr(self, "strict_options", False))
         validate_option_names(
             options,
@@ -909,6 +922,14 @@ class BaseProvider:
             | {"strict_options", "providers", "fallback"},
             strict,
         )
+        base = self.config if defaults is None else self.config.merge(defaults)
+        final_config = base.merge(AdvancedConfig(**options))
+        options = final_config.extra
+        if final_config.max_tokens is not None:
+            count(final_config.max_tokens, "max_tokens", 1)
+        for name in self.unsupported_options:
+            if getattr(final_config, name, None) is not None:
+                raise ValueError(f"{self.__class__.__name__} does not support {name}.")
         if options.get("image") is not None:
             raise MediaTypeNotSupportedError(
                 "Image input is not supported by the public ask() API yet."
@@ -924,16 +945,30 @@ class BaseProvider:
             raise MediaTypeNotSupportedError(
                 f"{self.__class__.__name__} does not support audio generation."
             )
-        request_config = AdvancedConfig(**options)
-        final_config = self.config.merge(request_config)
+        if output_type in ("image", "audio"):
+            if options.get("json"):
+                raise ValueError("json requires text output.")
+            self._validate_media_config(final_config)
+        structured = options.get("response_model") is not None
+        retry = count(options.get("retry", DEFAULT_RETRY_COUNT), "retry")
+        validation = count(options.get("validation_retries", 0), "validation_retries")
+        if streaming and (structured or validation or output_type in ("image", "audio")):
+            raise NotImplementedError("Structured or media output is not supported for streaming.")
+        if validation and not structured:
+            raise ValueError("validation_retries requires response_model.")
+        if structured and output_type in ("image", "audio"):
+            raise ValueError("response_model requires text output.")
+        limit = options.get("max_attempts")
+        if limit is None:
+            limit = 1 + retry + validation + int(structured)
+        final_config._budget = RequestBudget(limit, parent)
 
-        # Ensure timeout has a default
-        timeout = options.get('timeout', final_config.extra.get('timeout', 30))
-        final_config.extra['timeout'] = float(timeout) if timeout is not None else 30.0
-        total_timeout = options.get(
-            "total_timeout",
-            final_config.extra.get("total_timeout"),
-        )
+        timeout = options.get("timeout")
+        timeout = float(timeout) if timeout is not None else 30.0
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a finite positive number.")
+        options["timeout"] = timeout
+        total_timeout = options.get("total_timeout")
         if total_timeout is not None:
             total_timeout = float(total_timeout)
             if not math.isfinite(total_timeout) or total_timeout <= 0:
@@ -952,27 +987,28 @@ class BaseProvider:
     def _fallback_plan(
         self, providers: list[Any], options: dict[str, Any]
     ) -> tuple[list[tuple[Any, int]], dict[str, Any], Optional[float]]:
-        fallback_options = dict(options)
-        max_attempts = fallback_options.pop("max_attempts", None)
-        if max_attempts is not None and (
-            isinstance(max_attempts, bool)
-            or not isinstance(max_attempts, int)
-            or max_attempts < 1
-        ):
-            raise ValueError("max_attempts must be a positive integer.")
-
-        configured_options = getattr(getattr(self, "config", None), "extra", {})
-        retry = int(
-            fallback_options.get(
-                "retry", configured_options.get("retry", DEFAULT_RETRY_COUNT)
-            )
-            or 0
-        )
-        if retry < 0:
-            raise ValueError("retry must be non-negative.")
+        settings = getattr(self, "config", None)
+        if settings is not None:
+            # Forward request settings only. Credentials, endpoints and persona are provider-local.
+            common = settings.to_dict()
+            extra = common.pop("extra", {})
+            common.update({key: value for key, value in extra.items() if key in CONFIG_OPTION_NAMES | self.option_names})
+            supplied = expand_options(options)
+            if {"prompt", "system", "system_message"} & supplied.keys():
+                common.pop("system_message", None)
+            fallback_options = {**common, **supplied}
+        else:
+            fallback_options = expand_options(options)
+        configured = getattr(getattr(self, "config", None), "extra", {})
+        parent = fallback_options.pop("_budget", None)
+        limit = fallback_options.pop("max_attempts", configured.get("max_attempts"))
+        retry = count(fallback_options.get("retry", configured.get("retry", DEFAULT_RETRY_COUNT)), "retry")
+        validation = count(fallback_options.get("validation_retries", 0), "validation_retries")
         total_budget = len(providers) + retry
-        if max_attempts is not None:
-            total_budget = min(total_budget, max_attempts)
+        if limit is None:
+            limit = total_budget + validation + int(fallback_options.get("response_model") is not None)
+        fallback_options["_budget"] = RequestBudget(limit, parent)
+        total_budget = min(total_budget, limit)
 
         provider_slots = min(len(providers), total_budget)
         retry_slots = total_budget - provider_slots
@@ -1028,11 +1064,32 @@ class BaseProvider:
         options: dict[str, Any],
         deadline: Optional[float],
         retry: int,
+        provider: Any,
     ) -> dict[str, Any]:
-        attempt_options = {**options, "retry": retry}
+        attempt_options = self._options_for_provider(provider, {**options, "retry": retry})
         if deadline is not None:
             attempt_options["total_timeout"] = self._remaining_fallback_time(deadline)
         return attempt_options
+
+    @staticmethod
+    def _options_for_provider(provider: Any, options: dict[str, Any]) -> dict[str, Any]:
+        from .router import Router
+
+        if not isinstance(provider, (BaseProvider, Router)):
+            # An external adapter is opaque. Count its dispatch and do not leak internals.
+            options = dict(options)
+            options.pop("_budget").charge()
+        return options
+
+    @staticmethod
+    def _can_attempt(config: Optional[AdvancedConfig]) -> bool:
+        return config is None or config._budget is None or config._budget.available
+
+    @staticmethod
+    def _charge_attempt(config: AdvancedConfig, deadline: Optional[float]) -> None:
+        if config._budget is not None:
+            config._budget.deadline = deadline
+            config._budget.charge()
 
     def _iter_fallback_stream(
         self, stream: Iterator[Any], deadline: Optional[float]
@@ -1100,14 +1157,14 @@ class BaseProvider:
         """Build the messages list from query, persona, and config."""
         messages = []
 
-        system_msg = config.system_message or self.persona or ""
+        system_msg = config.system_message if config.system_message is not None else (self.persona or "")
 
         # Smart capability: if json=True or response_model is specified
         response_model = config.extra.get('response_model')
         if response_model is not None:
-            from .structured import json_schema_for_model
+            from .structured import preflight_schema
 
-            schema = json_schema_for_model(response_model)
+            schema = preflight_schema(response_model)
             if schema:
                 import json
                 schema_str = json.dumps(schema)
@@ -1153,6 +1210,7 @@ class BaseProvider:
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
+                    self._charge_attempt(config, deadline)
                 iterator = iter(iterator_factory())
                 while True:
                     if config is not None:
@@ -1170,7 +1228,7 @@ class BaseProvider:
             except Exception as error:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderTimeoutError("Total request deadline exceeded.") from error
-                if emitted or attempts >= retry or not self._is_retryable_error(error):
+                if emitted or attempts >= retry or not self._can_attempt(config) or not self._is_retryable_error(error):
                     raise
                 attempts += 1
                 self._retry_count = attempts
@@ -1212,6 +1270,7 @@ class BaseProvider:
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
+                    self._charge_attempt(config, deadline)
                 iterator = aiter(iterator_factory())
                 while True:
                     if config is not None:
@@ -1236,7 +1295,7 @@ class BaseProvider:
             except Exception as error:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderTimeoutError("Total request deadline exceeded.") from error
-                if emitted or attempts >= retry or not self._is_retryable_error(error):
+                if emitted or attempts >= retry or not self._can_attempt(config) or not self._is_retryable_error(error):
                     raise
                 attempts += 1
                 self._retry_count = attempts
@@ -1280,13 +1339,14 @@ class BaseProvider:
         while attempts <= retry:
             try:
                 self._apply_deadline(config, deadline)
+                self._charge_attempt(config, deadline)
                 response = func(messages, config, output_type)
                 self._apply_deadline(config, deadline)
                 self._retry_count = attempts
                 return response
             except Exception as e:
                 last_error = e
-                if self._is_retryable_error(e) and attempts < retry:
+                if self._is_retryable_error(e) and attempts < retry and self._can_attempt(config):
                     attempts += 1
                     self._retry_count = attempts
                     delay = _retry_delay(e, attempts)
@@ -1329,6 +1389,7 @@ class BaseProvider:
         while attempts <= retry:
             try:
                 remaining = self._apply_deadline(config, deadline)
+                self._charge_attempt(config, deadline)
                 if deadline is None:
                     response = await func(messages, config, output_type)
                 else:
@@ -1345,7 +1406,7 @@ class BaseProvider:
                 raise
             except Exception as e:
                 last_error = e
-                if self._is_retryable_error(e) and attempts < retry:
+                if self._is_retryable_error(e) and attempts < retry and self._can_attempt(config):
                     attempts += 1
                     self._retry_count = attempts
                     delay = _retry_delay(e, attempts)
@@ -1473,50 +1534,7 @@ class BaseProvider:
         self, messages: list[dict[str, str]], config: AdvancedConfig
     ) -> AsyncIterator[Any]:
         index = 0
-        async for chunk in self._send_request_stream_async(messages, config):
-            yield TextDelta(text=chunk, index=index)
-            index += 1
-
-    # ─── Tool Definitions for Smart Intent ─────────────────
-
-    def _get_media_tools(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": "generate_image",
-                    "description": (
-                        "Generate an image based on a prompt. Use this when the user asks to draw, create, or show an image."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "prompt": {
-                                "type": "string",
-                                "description": "The detailed description of the image to generate."
-                            }
-                        },
-                        "required": ["prompt"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "generate_speech",
-                    "description": (
-                        "Generate audio speech from text. Use this when the user asks to say something, speak, or read aloud."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "text": {
-                                "type": "string",
-                                "description": "The text to speak."
-                            }
-                        },
-                        "required": ["text"]
-                    }
-                }
-            }
-        ]
+        async with aclosing(self._send_request_stream_async(messages, config)) as stream:
+            async for chunk in stream:
+                yield TextDelta(text=chunk, index=index)
+                index += 1

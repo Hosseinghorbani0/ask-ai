@@ -755,3 +755,33 @@ def test_provider_contract_error_repr_does_not_expose_prompt_or_secret(provider_
     assert "contract-header-secret" not in rendered
     assert "private response body" not in rendered
     assert "sensitive prompt" not in rendered
+
+
+
+def test_provider_public_exports_and_six_entry_points():
+    import inspect
+
+    import ask_ai
+    from ask_ai.base import BaseProvider
+
+    assert len(ask_ai.__all__) == len(set(ask_ai.__all__))
+    assert all(getattr(ask_ai, name) is not None for name in ask_ai.__all__)
+    for provider in PROVIDER_CLASSES:
+        assert provider in [getattr(ask_ai, name) for name in ask_ai.__all__]
+        for method in (
+            "ask", "ask_async", "ask_stream", "ask_stream_async",
+            "ask_stream_events", "ask_stream_events_async",
+        ):
+            assert inspect.signature(getattr(provider, method)) == inspect.signature(getattr(BaseProvider, method))
+
+
+def test_streaming_unsupported_options_rejected_at_public_boundary(provider_case):
+    provider = provider_case.provider
+    with pytest.raises(NotImplementedError, match="not supported"):
+        list(provider.ask_stream("hello", response_model=_Result))
+
+    async def check_async():
+        with pytest.raises(NotImplementedError, match="not supported"):
+            await anext(provider.ask_stream_events_async("hello", response_model=_Result))
+
+    asyncio.run(check_async())

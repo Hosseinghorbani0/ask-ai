@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic 和 jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # 安全媒体下载
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ python -m pip install "askai-python[all]"
 
 | 提供商 | 导入名 | Extra | 环境变量 | 默认模型 |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | 必须指定 Deployment |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | OpenAI 兼容 | `OpenAICompatibleProvider` | `openai` | 无（可选） | 创建时必填 |
 
-Azure 还需要 `AZURE_OPENAI_ENDPOINT`。Deployment 可通过 `model=` 或 `AZURE_OPENAI_DEPLOYMENT_NAME` 指定；`AZURE_OPENAI_API_VERSION` 默认为 `2024-06-01`。兼容提供商需要绝对 HTTP(S) `base_url` 和模型；本地端点可省略 `api_key`。
+Azure 还需要 `AZURE_OPENAI_ENDPOINT`。Deployment 可通过 `model=` 或 `AZURE_OPENAI_DEPLOYMENT_NAME` 指定；`AZURE_OPENAI_API_VERSION` 默认为 `2024-10-21`。兼容提供商需要绝对 HTTP(S) `base_url` 和模型；本地端点可省略 `api_key`。
 
 `capabilities()` 返回文本、流式、异步流式、结构化输出、工具调用、图像/音频生成及视觉能力的声明值。这不保证特定模型或账户实际支持。工具调用执行和视觉输入并非通用请求功能。
 
@@ -125,7 +125,7 @@ print(response.text)
 
 ## 重试、回退与路由
 
-对于可重试的临时故障，默认额外重试两次（最多三次尝试）。无效请求和认证错误不会重试。`Retry-After` 会遵循，但最多等待 30 秒。`timeout` 限制单次调用，`total_timeout` 是重试与回退共享的绝对截止时间。async 调用可通过取消受到限制；sync 调用属于尽力而为，不能中断阻塞中的 provider 调用，因此会在控制权返回后检查截止时间。
+发生临时故障时默认重试两次。本地退避上限为 30 秒，服务器指定的 `Retry-After` 更长时优先遵守。`timeout` 限制单次调用，`total_timeout` 限制整个操作。同步调用返回后会再次检查期限。
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-只有遇到可重试的提供商错误时才会切换到下一个提供商。指定 `providers` 时，默认总调用预算为 `len(providers) + retry`；`max_attempts` 可以降低此上限，且仅可与 `providers`/`fallback` 一起使用。`Router` 提供基于策略的选择和整体 `max_attempts` 上限。重试或回退可能增加费用；流式输出已产生内容后不会重试。
+设置 `max_attempts=1` 最多发送一次生成请求。网络重试、切换提供商、去掉原生架构后重发以及验证失败后的修正共用同一上限。文本请求使用备用提供商时，默认上限为 `len(providers) + retry`。`Router` 采用自己的上限。输出开始后不会重试。
 
 ## 结构化输出
 
@@ -168,7 +168,7 @@ for chunk in client.ask_stream("Write a short greeting."):
 
 ## 媒体生成与安全下载
 
-部分提供商支持通过 `output_type="image"` 或 `"audio"` 生成媒体；具体支持取决于提供商和模型。当前请求 API 不接受用于视觉理解的图像输入。
+通过 OpenAI 或 Azure 生成媒体时须指定 `output_type` 和 `media_model`。OpenRouter 生成图片须明确指定图片模型。文本请求不会自动生成媒体。暂不支持图片输入。
 
 安全媒体下载需要 `httpx` extra。默认要求 HTTPS，拒绝重定向和非公网 DNS 地址，并限制为 25 MiB 和 30 秒。可进一步限制 MIME 类型和主机：
 

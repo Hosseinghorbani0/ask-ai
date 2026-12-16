@@ -5,26 +5,24 @@ try:
 except ImportError:
     openai = None
 
-from ..config import CONFIG_OPTION_NAMES, AdvancedConfig
+from ..base import BaseProvider
 from ..exceptions import APIKeyError, ProviderError
 from .openai_provider import OpenAIProvider
 
 
 class AzureProvider(OpenAIProvider):
-    provider_name = "Azure OpenAI"
+    """OpenAI adapter using an Azure deployment."""
 
-    """Azure OpenAI provider. Inherits all functionality from OpenAIProvider."""
+    provider_name = "Azure OpenAI"
 
     def __init__(self, api_key: str = None, model: str = None, endpoint: str = None,
                  api_version: str = None, deployment_name: str = None,
                  strict_options: bool = False, **kwargs):
-        self.strict_options = strict_options
-        self._validate_option_names(kwargs, CONFIG_OPTION_NAMES | self.option_names, strict_options)
-
         if openai is None:
             raise ProviderError("OpenAI client library not installed. Run: pip install openai")
 
-        self.api_key = api_key or os.environ.get("AZURE_OPENAI_API_KEY")
+        model = model or deployment_name or os.environ.get("AZURE_OPENAI_DEPLOYMENT_NAME")
+        BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)
         if not self.api_key:
             raise APIKeyError("Azure API Key is missing. Set AZURE_OPENAI_API_KEY env var or pass api_key=")
 
@@ -32,27 +30,24 @@ class AzureProvider(OpenAIProvider):
         if not self.endpoint:
             raise ProviderError("Azure Endpoint is missing. Set AZURE_OPENAI_ENDPOINT env var or pass endpoint=")
 
-        self.api_version = api_version or os.environ.get("AZURE_OPENAI_API_VERSION", "2024-06-01")
+        self.api_version = api_version or os.environ.get("AZURE_OPENAI_API_VERSION", "2024-10-21")
 
-        # Initialize sync client
-        self.client = openai.AzureOpenAI(
-            api_key=self.api_key,
-            api_version=self.api_version,
-            azure_endpoint=self.endpoint,
-            timeout=kwargs.get("timeout", 30.0),
-            max_retries=0,
-        )
-        self._async_client = None
-
-        self.model = model or deployment_name or os.environ.get("AZURE_OPENAI_DEPLOYMENT_NAME")
         if not self.model:
             raise ProviderError(
                 "Azure Model (Deployment Name) is missing. "
                 "Set AZURE_OPENAI_DEPLOYMENT_NAME env var or pass model="
             )
 
-        self.persona = None
-        self.config = AdvancedConfig(**kwargs)
+        # Initialize sync client
+        self.client = openai.AzureOpenAI(
+            api_key=self.api_key,
+            api_version=self.api_version,
+            azure_endpoint=self.endpoint,
+            timeout=self.config.extra.get("timeout", 30.0),
+            max_retries=0,
+        )
+        self._disable_redirects(self.client)
+        self._async_client = None
 
     @property
     def async_client(self):
@@ -65,6 +60,7 @@ class AzureProvider(OpenAIProvider):
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,
             )
+            self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
 

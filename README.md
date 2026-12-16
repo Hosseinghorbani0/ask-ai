@@ -9,6 +9,8 @@ Use it from scripts and Python applications without adopting a larger orchestrat
 
 `ask-ai` is a client library, not a hosted service or gateway. You create a provider client, call it synchronously or asynchronously, and receive a common `Response` object. Provider SDKs are optional; install only the ones you use.
 
+[0.7.0 release notes and migration guide](docs/RELEASE_0.7.0.md)
+
 ## Documentation languages
 
 [English](README.md) · [العربية](docs/README_ar.md) · [فارسی](docs/README_fa.md) · [Español](docs/README_es.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [Türkçe](docs/README_tr.md) · [中文](docs/README_zh.md)
@@ -65,7 +67,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic and jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # secure media downloads
 python -m pip install "askai-python[all]"
 ```
@@ -76,15 +78,15 @@ Set credentials in your environment or pass `api_key=` when constructing a provi
 
 | Provider | Import | Extra | Credential environment variable | Default model |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment name required |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required at construction |
 
-Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` defaults to `2024-06-01`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` may be omitted for local endpoints.
+Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` may be omitted for local endpoints.
 
 `capabilities()` returns declared support for text, streaming, async streaming, structured output, tool calls, image generation, audio generation, and vision. These are provider declarations, not a guarantee that every model or account enables the feature. In particular, tool-call execution and vision input are not exposed as general request features.
 
@@ -122,7 +124,7 @@ The `Response` provides `text`, unmodified `raw`, parsed `json`, `parsed`/`pydan
 
 ## Request options
 
-Pass options to a request or set defaults using `provider.advanced(...)`. Options are merged, with request options taking precedence.
+Constructor defaults are updated by `provider.advanced(...)`, then by session defaults, then by the request. Each layer accepts `config=AdvancedConfig(...)`. Explicit keywords win within that layer. Use `response_model=None` to disable inherited structured validation or `output_type="text"` to override a media setting. Set `strict_options=True` to reject unknown option names.
 
 | Option | Purpose |
 |---|---|
@@ -131,10 +133,11 @@ Pass options to a request or set defaults using `provider.advanced(...)`. Option
 | `system_message` (aliases: `system`, `prompt`) | System instruction |
 | `timeout` | Timeout for an individual provider call (default 30 seconds in provider clients) |
 | `total_timeout` | Shared deadline across retries and fallback; sync is best-effort and cannot interrupt a blocking call |
-| `retry` | Additional retry count; defaults to 2 (up to 3 attempts) |
+| `retry` | Up to two additional network retries by default |
+| `max_attempts` | Shared positive limit on generation attempts across all paths |
 | `json=True` | Request JSON-formatted output and allow parsing via `response.json` |
 | `response_model`, `validation_retries` | Parse and validate a supported structured model |
-| `output_type` | Request supported generated `image` or `audio` output |
+| `output_type`, `media_model` | Select image or audio generation and an explicit model or deployment |
 | `clean`, `strip`, `code` | Apply text cleanup/extraction when reading `response.text` |
 | `strict_options=True` | Raise on unknown options instead of warning |
 
@@ -152,9 +155,9 @@ response = client.ask(
 
 ## Retries, fallback, and routing
 
-Requests default to two retries for retryable transient failures (up to three attempts). Invalid requests, authentication failures, and other non-retryable errors are not retried. `Retry-After` is honored within a 30-second clamp. `timeout` limits an individual call; `total_timeout` is one absolute deadline shared across retries and fallback. Async calls are cancellation-bounded; sync calls are best-effort and cannot interrupt a blocking provider call, so expiry is checked when control returns.
+For transient failures, AskAI allows two network retries by default. Authentication and invalid requests stop immediately. The local backoff is capped at 30 seconds. A longer valid `Retry-After` takes priority. Set `total_timeout` to bound the whole call, including fallback and wait time. `timeout` limits an individual provider call. Async calls support cancellation. Synchronous deadlines are checked when a blocking call returns.
 
-Fallback can try provider classes or instances:
+`max_attempts=1` allows only one generation dispatch. A schema resend, validation retry, provider switch or network retry consumes another slot. Without a cap, normal text allows `1 + retry` dispatches, or `len(providers) + retry` with fallback. Structured output adds one slot for a possible schema resend plus `validation_retries`. A provider may reject a request locally after a slot is reserved.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -162,13 +165,13 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-The fallback chain advances only for retryable provider failures. With `providers`, the default total call budget is `len(providers) + retry` (one initial call per provider, plus the retry budget); retry slots are allocated before moving to later providers while reserving one initial call for each. `max_attempts` can lower this total cap and is valid only with `providers`/`fallback`. `Router` provides policy-based selection and its own overall `max_attempts` budget:
+Fallback advances on retryable provider failures before output begins. Router disables network retries within each selected provider. Its default budget is the number of providers. A request can lower the router cap.
 
 ```python
 from ask_ai import OpenAI, Groq, Router
 
 router = Router([OpenAI(), Groq()], max_attempts=2)
-response = router.ask("Hello", retry=1)
+response = router.ask("Hello", max_attempts=1)
 ```
 
 Retries and fallbacks can incur additional requests and provider charges, but the shared budget prevents their counts from multiplying. Set a small retry count and a total deadline for cost- and latency-sensitive work. A stream is not retried after chunks have already been yielded.
@@ -194,7 +197,7 @@ summary = response.parsed
 print(summary.title)
 ```
 
-Provider-side structured-output support differs. Validation is performed locally, and unsupported or invalid output raises a structured validation error rather than guaranteeing a provider-specific strict schema mode. Structured validation is not supported by session streaming methods.
+Provider-side structured-output support differs. Validation is performed locally, and unsupported or invalid output raises a structured validation error rather than guaranteeing a provider-specific strict schema mode. All streaming methods reject `response_model` and `validation_retries` before dispatch. Fixed tuples and optional fields whose omission differs from null use prompt-based schemas. External JSON Schema references are rejected.
 
 ## Streaming and asynchronous use
 
@@ -224,7 +227,21 @@ Typed stream events include `TextDelta`, `UsageUpdate`, `Completed`, and `Error`
 
 ## Media generation and secure downloads
 
-Some provider implementations support generated image or audio output through `output_type="image"` or `output_type="audio"`. Availability depends on provider and model; inspect `capabilities()` and provider documentation. The request API does not currently accept image input for vision.
+Text requests never execute media tools. For OpenAI and Azure, pass both `output_type="image"` or `"audio"` and `media_model` with a supported model or deployment. OpenRouter supports explicit image models. Its default text model cannot generate images. Model availability depends on the account and endpoint. Vision input is unsupported.
+
+```python
+import os
+from ask_ai import OpenAI
+
+with OpenAI() as client:
+    result = client.ask(
+        "A botanical sketch", output_type="image",
+        media_model=os.environ["IMAGE_MODEL"], max_attempts=1,
+    )
+    image_bytes = result.media.bytes
+```
+
+The CLI requires `--output-type`, `--media-model` and `--output` together. It refuses to overwrite an existing file. Pillow-based helpers require Python 3.11 or later. On 3.10, `[all]` omits Pillow and raw media bytes remain available.
 
 Secure media downloads require the optional `httpx` extra. By default, downloads require HTTPS, reject redirects and non-public DNS results, and enforce a 25 MiB limit and 30-second timeout. You may restrict MIME types and hosts:
 

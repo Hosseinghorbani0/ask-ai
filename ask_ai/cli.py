@@ -1,5 +1,6 @@
 import argparse
 import sys
+from pathlib import Path
 
 from . import Anthropic, AskAIError, Azure, Google, Groq, OpenAI, OpenRouter, __version__
 
@@ -25,6 +26,9 @@ def main():
         help="The AI provider to use (default: openai)."
     )
     parser.add_argument("--model", "-m", help="Specific model to use.")
+    parser.add_argument("--output-type", choices=("image", "audio"), help="Explicitly generate media.")
+    parser.add_argument("--media-model", help="Model or deployment for explicit media generation.")
+    parser.add_argument("--output", type=Path, help="New media file. Existing files are never replaced.")
     parser.add_argument("--temp", type=float, help="Temperature setting.")
     parser.add_argument("--system", "-s", help="System prompt.")
     parser.add_argument("--json", action="store_true", help="Request JSON output.")
@@ -37,11 +41,18 @@ def main():
         parser.print_help()
         sys.exit(0)
 
+    if args.output_type or args.media_model or args.output:
+        if not (args.output_type and args.media_model and args.output) or args.stream or args.json:
+            parser.error("Use --output-type, --media-model and --output together without --stream or --json.")
+        if args.output.exists():
+            parser.error(f"File already exists: {args.output}")
+
     provider_class = PROVIDER_MAP.get(args.provider.lower())
     if not provider_class:
         print(f"Error: Provider '{args.provider}' not found.")
         sys.exit(1)
 
+    ai = None
     try:
         # Init provider
         init_kwargs = {}
@@ -52,6 +63,8 @@ def main():
 
         # Build ask kwargs
         ask_kwargs = {}
+        if args.output_type:
+            ask_kwargs.update(output_type=args.output_type, media_model=args.media_model)
         if args.temp is not None:
             ask_kwargs["temperature"] = args.temp
         if args.system:
@@ -68,10 +81,11 @@ def main():
             response = ai.ask(args.query, **ask_kwargs)
 
             if response.media:
-                print(f"Generated Media: {response.media.type}")
-                filename = f"output.{'png' if response.media.type == 'image' else 'mp3'}"
-                response.media.save(filename)
-                print(f"Saved to {filename}")
+                if args.output is None:
+                    raise AskAIError("Received unexpected media. No file was written.")
+                with args.output.open("xb") as output:
+                    output.write(response.media.bytes)
+                print(f"Saved to {args.output}")
             elif args.json:
                 import json
                 print(json.dumps(response.json, indent=2, ensure_ascii=False))
@@ -87,6 +101,10 @@ def main():
     except Exception as e:
         print(f"Unexpected Error: {e}", file=sys.stderr)
         sys.exit(1)
+    finally:
+        close = getattr(ai, "close", None)
+        if callable(close):
+            close()
 
 
 if __name__ == "__main__":

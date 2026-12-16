@@ -2,6 +2,8 @@ import difflib
 import warnings
 from typing import Any, Iterable, Optional
 
+from ._budget import RequestBudget
+
 _NOT_PROVIDED = object()
 
 CONFIG_OPTION_NAMES = frozenset(
@@ -19,6 +21,7 @@ CONFIG_OPTION_NAMES = frozenset(
         "timeout",
         "total_timeout",
         "retry",
+        "max_attempts",
         "response_model",
         "validation_retries",
         "output_type",
@@ -52,6 +55,8 @@ class AdvancedConfig:
     Configuration class for advanced AI settings.
     Supports both direct init and aliased parameters for usability.
     """
+    _budget: Optional[RequestBudget] = None
+
     def __init__(
         self,
         temperature: Optional[float] = None,
@@ -71,14 +76,10 @@ class AdvancedConfig:
         self.presence_penalty = presence_penalty
         self.stop = stop
 
-        # Smart Aliases for 10/10 Usability
-        # If user passes 'prompt' or 'system', treat it as 'system_message'
+        prompt = kwargs.pop("prompt", None)
+        system = kwargs.pop("system", None)
         if system_message is None:
-            system_message = kwargs.pop("prompt", None) or kwargs.pop("system", None)
-        else:
-            # Remove aliases from kwargs if system_message was explicitly set
-            kwargs.pop("prompt", None)
-            kwargs.pop("system", None)
+            system_message = prompt if prompt is not None else system
 
         self.system_message = system_message
         if safe_mode is not _NOT_PROVIDED:
@@ -95,7 +96,7 @@ class AdvancedConfig:
         """Convert config to a dictionary, filtering None values."""
         result = {}
         for k, v in self.__dict__.items():
-            if k == 'extra' or k == '_safe_mode_provided':
+            if k == 'extra' or k.startswith('_') or (k == 'safe_mode' and not self._safe_mode_provided):
                 continue
             if v is not None:
                 result[k] = v
@@ -112,14 +113,14 @@ class AdvancedConfig:
 
         # Copy self values
         for k, v in self.__dict__.items():
-            if k in ('extra', '_safe_mode_provided'):
+            if k == 'extra' or k.startswith('_'):
                 continue
             setattr(merged, k, v)
         merged._safe_mode_provided = self._safe_mode_provided
 
         # Override with other values (only non-None)
         for k, v in other.__dict__.items():
-            if k in ('extra', '_safe_mode_provided'):
+            if k == 'extra' or k.startswith('_'):
                 continue
             if k == 'safe_mode':
                 if other._safe_mode_provided:
@@ -128,7 +129,7 @@ class AdvancedConfig:
             elif v is not None:
                 setattr(merged, k, v)
 
-        # Deep merge extra dicts
+        # Extra options may explicitly clear inherited defaults with None.
         merged_extra = dict(self.extra)
         merged_extra.update(other.extra)
         merged.extra = merged_extra
@@ -138,4 +139,21 @@ class AdvancedConfig:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'AdvancedConfig':
         """Create an AdvancedConfig from a dictionary."""
-        return cls(**data)
+        values = dict(data)
+        extra = values.pop("extra", {})
+        return cls(**{**extra, **values})
+
+
+def expand_options(options: dict[str, Any]) -> dict[str, Any]:
+    """Apply a supplied AdvancedConfig before explicit keywords in the same layer."""
+    values = dict(options)
+    supplied = values.pop("config", None)
+    if supplied is None:
+        return values
+    if not isinstance(supplied, AdvancedConfig):
+        raise TypeError("config must be an AdvancedConfig instance.")
+    defaults = supplied.to_dict()
+    extra = defaults.pop("extra", {})
+    if {"prompt", "system", "system_message"} & values.keys():
+        defaults.pop("system_message", None)
+    return {**defaults, **extra, **values}

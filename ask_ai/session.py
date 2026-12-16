@@ -2,9 +2,11 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from typing import Any, Optional
 
 from .base import DEFAULT_RETRY_COUNT, Response
+from .config import AdvancedConfig
 
 
 class ConversationSession:
@@ -15,8 +17,10 @@ class ConversationSession:
         provider: Any,
         max_messages: Optional[int] = None,
         strict_options: bool = False,
+        defaults: Optional[AdvancedConfig] = None,
     ):
         self.provider = provider
+        self.defaults = defaults
         self.max_messages = max_messages
         self.strict_options = strict_options
         self.messages: list[dict[str, str]] = []
@@ -35,12 +39,13 @@ class ConversationSession:
             self.messages.clear()
 
     def _validate_options(self, kwargs: dict[str, Any], streaming: bool = False) -> None:
+        if "providers" in kwargs or "fallback" in kwargs:
+            raise ValueError("Sessions are bound to one provider.")
         if streaming and kwargs.get("response_model") is not None:
             raise NotImplementedError(
                 "Structured response validation is not supported for streaming sessions."
             )
-        if self.strict_options and "strict_options" not in kwargs:
-            kwargs["strict_options"] = True
+        kwargs.setdefault("strict_options", self.strict_options)
 
     def _messages_for_request(self, query: str, config: Any) -> list[dict[str, str]]:
         request_messages = self.provider._prepare_messages(query, config)
@@ -55,18 +60,15 @@ class ConversationSession:
     def _ask_locked(self, query: str, kwargs: dict[str, Any]):
         self._validate_options(kwargs)
         started_at = time.perf_counter()
-        config = self.provider._build_final_config(kwargs)
+        config = self.provider._build_final_config(kwargs, defaults=self.defaults)
         messages = self._messages_for_request(query, config)
         response = self.provider._execute_response(
             messages,
             config,
-            kwargs.get("output_type"),
-            int(
-                kwargs.get("retry", config.extra.get("retry", DEFAULT_RETRY_COUNT))
-                or 0
-            ),
-            kwargs.get("response_model"),
-            int(kwargs.get("validation_retries", 0) or 0),
+            config.extra.get("output_type"),
+            config.extra.get("retry", DEFAULT_RETRY_COUNT),
+            config.extra.get("response_model"),
+            config.extra.get("validation_retries", 0),
             started_at,
         )
         self.messages.extend(
@@ -82,18 +84,15 @@ class ConversationSession:
     async def _ask_async_locked(self, query: str, kwargs: dict[str, Any]):
         self._validate_options(kwargs)
         started_at = time.perf_counter()
-        config = self.provider._build_final_config(kwargs)
+        config = self.provider._build_final_config(kwargs, defaults=self.defaults)
         messages = self._messages_for_request(query, config)
         response = await self.provider._execute_response_async(
             messages,
             config,
-            kwargs.get("output_type"),
-            int(
-                kwargs.get("retry", config.extra.get("retry", DEFAULT_RETRY_COUNT))
-                or 0
-            ),
-            kwargs.get("response_model"),
-            int(kwargs.get("validation_retries", 0) or 0),
+            config.extra.get("output_type"),
+            config.extra.get("retry", DEFAULT_RETRY_COUNT),
+            config.extra.get("response_model"),
+            config.extra.get("validation_retries", 0),
             started_at,
         )
         self.messages.extend(
@@ -106,11 +105,9 @@ class ConversationSession:
         with self._sync_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()
-            config = self.provider._build_final_config(kwargs)
+            config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
             messages = self._messages_for_request(query, config)
-            retry = int(
-                kwargs.get("retry", config.extra.get("retry", DEFAULT_RETRY_COUNT)) or 0
-            )
+            retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
             for chunk in self.provider._iter_with_retry(
                 lambda: self.provider._send_request_stream(messages, config),
@@ -134,20 +131,19 @@ class ConversationSession:
         async with self._async_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()
-            config = self.provider._build_final_config(kwargs)
+            config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
             messages = self._messages_for_request(query, config)
-            retry = int(
-                kwargs.get("retry", config.extra.get("retry", DEFAULT_RETRY_COUNT)) or 0
-            )
+            retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
-            async for chunk in self.provider._aiter_with_retry(
+            async with aclosing(self.provider._aiter_with_retry(
                 lambda: self.provider._send_request_stream_async(messages, config),
                 retry,
                 deadline=self.provider._create_deadline(config),
                 config=config,
-            ):
-                chunks.append(chunk)
-                yield chunk
+            )) as stream:
+                async for chunk in stream:
+                    chunks.append(chunk)
+                    yield chunk
             self.messages.extend(
                 [{"role": "user", "content": query}, {"role": "assistant", "content": "".join(chunks)}]
             )

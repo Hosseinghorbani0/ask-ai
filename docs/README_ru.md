@@ -57,7 +57,7 @@ python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
 python -m pip install "askai-python[structured]"   # Pydantic и jsonschema
-python -m pip install "askai-python[media]"        # Pillow
+python -m pip install "askai-python[media]"        # Pillow 13 (Python >=3.11)
 python -m pip install "askai-python[httpx]"        # безопасная загрузка медиа
 python -m pip install "askai-python[all]"
 ```
@@ -68,15 +68,15 @@ python -m pip install "askai-python[all]"
 
 | Провайдер | Импорт | Extra | Переменная окружения | Модель по умолчанию |
 |---|---|---|---|---|
-| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `OpenAI` | `openai` | `OPENAI_API_KEY` | `gpt-5.4-mini` |
 | Anthropic | `Anthropic` | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | Google Gen AI | `Google` | `google` | `GOOGLE_API_KEY` | `gemini-3.8-flash` |
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment обязателен |
-| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
 | Совместимый с OpenAI | `OpenAICompatibleProvider` | `openai` | Нет (необязательно) | Обязателен при создании |
 
-Для Azure также нужен `AZURE_OPENAI_ENDPOINT`. Deployment указывается через `model=` или `AZURE_OPENAI_DEPLOYMENT_NAME`. По умолчанию `AZURE_OPENAI_API_VERSION` равен `2024-06-01`. Для совместимого провайдера требуются абсолютный HTTP(S) `base_url` и модель; для локальных endpoints `api_key` можно не указывать.
+Для Azure также нужен `AZURE_OPENAI_ENDPOINT`. Deployment указывается через `model=` или `AZURE_OPENAI_DEPLOYMENT_NAME`. По умолчанию `AZURE_OPENAI_API_VERSION` равен `2024-10-21`. Для совместимого провайдера требуются абсолютный HTTP(S) `base_url` и модель; для локальных endpoints `api_key` можно не указывать.
 
 `capabilities()` сообщает заявленную поддержку текста, потоковой и асинхронной потоковой передачи, структурированного вывода, вызовов инструментов, генерации изображений/аудио и vision. Это не гарантирует поддержку конкретной моделью или аккаунтом. Выполнение инструментов и входные данные vision не предоставляются как общие функции API.
 
@@ -125,7 +125,7 @@ print(response.text)
 
 ## Повторы, резервные провайдеры и маршрутизация
 
-Для повторяемых временных ошибок выполняются два повтора по умолчанию (до трёх попыток). Ошибки неверного запроса и аутентификации не повторяются. `Retry-After` учитывается с ограничением в 30 секунд. `timeout` ограничивает отдельный вызов, а `total_timeout` — общий абсолютный срок для повторов и резервных провайдеров. Async-вызовы ограничены отменой; sync-вызовы работают по best-effort и не могут прервать блокирующий вызов провайдера, поэтому истечение срока проверяется после возврата управления.
+По умолчанию при временной ошибке выполняются две повторные попытки. Локальная задержка ограничена 30 секундами. Более длительный `Retry-After` имеет приоритет. `timeout` действует на один вызов, `total_timeout` на всю операцию. Для синхронного вызова срок проверяется и после возврата управления.
 
 ```python
 from ask_ai import OpenAI, Groq
@@ -133,7 +133,7 @@ from ask_ai import OpenAI, Groq
 response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
 ```
 
-Переключение на следующий провайдер происходит только при повторяемой ошибке. При `providers` общий бюджет вызовов по умолчанию равен `len(providers) + retry`; `max_attempts` может уменьшить этот предел и допустим только с `providers`/`fallback`. `Router` выбирает провайдер по политикам и ограничивает общее число попыток параметром `max_attempts`. Повторы могут привести к дополнительной оплате. После выдачи частей потока повтор не выполняется.
+`max_attempts=1` разрешает один запрос на генерацию. Повторные попытки, смена провайдера, отправка без схемы и исправление ответа расходуют общий лимит. Для текста с резервными провайдерами он по умолчанию равен `len(providers) + retry`. `Router` применяет свой лимит. После начала выдачи повторов нет.
 
 ## Структурированный вывод
 
@@ -168,7 +168,7 @@ for chunk in client.ask_stream("Write a short greeting."):
 
 ## Генерация медиа и безопасная загрузка
 
-Некоторые провайдеры реализуют генерацию изображений/аудио через `output_type="image"` или `"audio"`. Доступность зависит от провайдера и модели. Входные изображения для vision API сейчас не поддерживаются.
+Для генерации медиа в OpenAI и Azure задайте `output_type` и `media_model`. Для изображений в OpenRouter явно выберите модель. Текстовые запросы не запускают генерацию медиа. Ввод изображений не поддерживается.
 
 Для безопасной загрузки нужен extra `httpx`. По умолчанию обязательны HTTPS, запрещены перенаправления и непубличные DNS-адреса, установлен лимит 25 MiB и тайм-аут 30 секунд. Можно ограничить MIME-типы и хосты.
 

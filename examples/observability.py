@@ -12,7 +12,7 @@ def print_event(event):
 ai = OpenAI().use(
     Observability(
         on_event=print_event,
-        pricing={"gpt-4o": {"input": 5.0, "output": 15.0}},
+        # Supply your own pricing map to enable cost estimates.
     )
 )
 print(ai.ask("Explain observability in one sentence").text)
