@@ -5,7 +5,6 @@ import hashlib
 import logging
 import os
 import platform
-import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +13,9 @@ from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO, Optional, TypeVar, Union
+
+from ._media_headers import AudioHeaderParser as AudioHeaderParser
+from ._media_headers import ImageHeaderParser as ImageHeaderParser
 
 # Setup structured logger for the media library
 logger = logging.getLogger("media_engine")
@@ -139,63 +141,6 @@ class HeaderInspector:
             return ("video", "webm", "video/webm")
 
         return ("generic", "bin", "application/octet-stream")
-
-
-class ImageHeaderParser:
-    """Extracts image dimensions directly from binary header chunks."""
-
-    @staticmethod
-    def parse_dimensions(data: bytes, image_format: str) -> tuple[Optional[int], Optional[int]]:
-        """Extracts (width, height) without requiring external dependencies like Pillow."""
-        try:
-            if image_format == "png" and len(data) >= 24:
-                w, h = struct.unpack(">II", data[16:24])
-                return w, h
-            elif image_format == "gif" and len(data) >= 10:
-                w, h = struct.unpack("<HH", data[6:10])
-                return w, h
-            elif image_format == "bmp" and len(data) >= 26:
-                w, h = struct.unpack("<ii", data[18:26])
-                return w, abs(h)
-            elif image_format == "jpg":
-                # Scan JPEG segments for SOF0/SOF2 frame header
-                idx = 2
-                while idx < len(data) - 9:
-                    if data[idx] != 0xFF:
-                        idx += 1
-                        continue
-                    marker = data[idx + 1]
-                    if marker in (0xC0, 0xC1, 0xC2, 0xC3):  # Start of Frame
-                        h, w = struct.unpack(">HH", data[idx + 5:idx + 9])
-                        return w, h
-                    length = struct.unpack(">H", data[idx + 2:idx + 4])[0]
-                    idx += 2 + length
-        except Exception as e:
-            logger.debug(f"Header dimensions parsing failed: {e}")
-        return None, None
-
-
-class AudioHeaderParser:
-    """Parses audio metadata (duration, sample rate, channels) from raw audio frames."""
-
-    @staticmethod
-    def parse_wav_info(data: bytes) -> dict[str, Any]:
-        """Extracts duration, channels, and sample rate from WAV header."""
-        info = {"duration": None, "sample_rate": None, "channels": None}
-        try:
-            if data.startswith(b"RIFF") and data[8:12] == b"WAVE" and len(data) >= 44:
-                channels = struct.unpack("<H", data[22:24])[0]
-                sample_rate = struct.unpack("<I", data[24:28])[0]
-                byte_rate = struct.unpack("<I", data[28:32])[0]
-
-                info["channels"] = channels
-                info["sample_rate"] = sample_rate
-
-                if byte_rate > 0:
-                    info["duration"] = round(len(data) / byte_rate, 2)
-        except Exception as e:
-            logger.debug(f"WAV header parsing failed: {e}")
-        return info
 
 
 class MediaObject:
@@ -356,13 +301,13 @@ class ImageObject(MediaObject):
 
     @property
     def dimensions(self) -> tuple[Optional[int], Optional[int]]:
-        """Returns (width, height) tuple if dimensions are available."""
-        if self._width is None or self._height is None:
-            # Fallback to PIL if binary header inspection missed it
+        """Pixel dimensions from metadata, or (None, None) if unavailable."""
+        if self._width is None and self._format not in ImageHeaderParser.formats:
+            # Keep optional decoding for other formats. Never reinterpret a rejected header.
             try:
-                pil_img = self.to_pil()
-                self._width, self._height = pil_img.size
-            except Exception:
+                with self.to_pil() as pil_img:
+                    self._width, self._height = pil_img.size
+            except MediaError:
                 pass
         return self._width, self._height
 
@@ -436,7 +381,7 @@ class AudioObject(MediaObject):
 
     @property
     def duration_seconds(self) -> Optional[float]:
-        """Estimated audio duration in seconds."""
+        """WAV duration in seconds, or None if the frame count is unknown."""
         return self._duration
 
     def play(self) -> None:

@@ -265,6 +265,8 @@ with OpenAI() as client:
 
 The CLI requires `--output-type`, `--media-model` and `--output` together. It refuses to overwrite an existing file. Pillow-based helpers require Python 3.11 or later. On 3.10, `[all]` omits Pillow and raw media bytes remain available.
 
+On the development branch, `ImageObject.dimensions` can read PNG, GIF, BMP, JPEG and WebP headers without Pillow. It returns `(None, None)` if dimensions are unavailable. `AudioObject.duration_seconds` measures WAV frames, including sub-centisecond clips, and returns `None` when the duration is unknown. Header metadata alone cannot prove that every pixel or sample will decode.
+
 In Python, `result.media.save(path)` can overwrite the supplied path. To require a new file, open it with `"xb"` and pass the binary stream to `save`. AskAI flushes the stream and leaves it open for the caller. If a write fails, discard any partial output before using it.
 
 Secure media downloads require the optional `httpx` extra. By default, downloads require HTTPS, reject redirects and non-public DNS results, and enforce a 25 MiB limit and 30-second timeout. Replace the example URL and host below with an image URL and host you trust.

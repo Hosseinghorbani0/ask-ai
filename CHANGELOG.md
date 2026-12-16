@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use WAV frame counts for duration. Exclude headers and padding, preserve short clips and leave uncertain values unknown.
+- Verify image headers before reporting dimensions. Read lossy, lossless and extended WebP dimensions without Pillow.
 - Respect millisecond retry hints across requests and streams. Use the longest valid server delay within the existing call deadline.
 - Deliver queued async cancellation before resending a schema, correcting invalid output or switching providers.
 - Complete short binary writes, reject stalled media streams and clean up temporary files when writing or launching a viewer fails.
