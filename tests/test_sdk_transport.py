@@ -144,6 +144,8 @@ def wire(monkeypatch):
                 status, headers, body = state.replies.pop(0)
                 if getattr(state, "on_reply", None) is not None:
                     state.on_reply(status)
+                if isinstance(body, tuple):
+                    return http.Response(status, headers=headers, stream=Body(body))
                 if isinstance(body, bytes):
                     return http.Response(status, headers=headers, content=body)
                 return http.Response(status, headers=headers, json=body)

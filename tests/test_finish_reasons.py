@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from ask_ai import Anthropic, Completed, Google, Groq, OpenAI, TextDelta, UsageUpdate
+from ask_ai import Anthropic, Azure, Completed, Google, Groq, OpenAI, TextDelta, UsageUpdate
 from tests.test_sdk_transport import PROVIDERS, client_for, payload, sse
 from tests.test_sdk_transport import wire as wire
 
@@ -112,3 +112,55 @@ def test_error_after_text_cannot_become_completion_or_trigger_fallback(asynchron
     assert isinstance(events[0], TextDelta) and events[0].text == "A"
     assert isinstance(events[-1], Error) and events[-1].emitted_chunks == 1
     assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("operation", ["ask_stream", "ask_stream_async", "ask_stream_events", "ask_stream_events_async"])
+@pytest.mark.parametrize("position", ["before", "after", "terminal"])
+def test_azure_annotation_without_delta_does_not_interrupt_stream(operation, position, wire):
+    frames = payload(Azure, True, "")
+    choice = {"index": 0, "finish_reason": None, "content_filter_results": {"hate": {"filtered": False}}}
+    if position == "terminal":
+        choice = {"index": 0, "finish_reason": "content_filter", "delta": None}
+    annotation = sse({"id": "", "created": 0, "object": "", "model": "", "choices": [choice]})
+    if position == "terminal":
+        frames[1] = annotation
+    else:
+        last = json.loads(frames[1].removeprefix(b"data: "))
+        last["choices"][0]["finish_reason"] = "stop"
+        frames[1] = sse(last)
+        frames.insert(0 if position == "before" else 2, annotation)
+    wire.kind = Azure
+    wire.replies.append((200, {"Content-Type": "text/event-stream"}, tuple(frames)))
+
+    async def run():
+        async with client_for(Azure) as ai:
+            stream = getattr(ai, operation)("sample", retry=1)
+            return [item async for item in stream] if operation.endswith("_async") else list(stream)
+
+    items = asyncio.run(run())
+    expected = "A" if position == "terminal" else "AB"
+    if "events" in operation:
+        assert isinstance(items[-1], Completed)
+        assert items[-1].response.text == expected
+        assert items[-1].response.finish_reason == ("content_filter" if position == "terminal" else "stop")
+        assert items[-1].response.usage.total_tokens == 5
+        assert [(e.index, e.text) for e in items if isinstance(e, TextDelta)] == list(enumerate(expected))
+    else:
+        assert items == list(expected)
+    assert len(wire.requests) == wire.closed == 1
+
+
+def test_unexplained_null_delta_after_text_still_fails_without_replay(wire):
+    from ask_ai import Error
+
+    first = payload(Azure, True, "")[0]
+    incomplete = json.loads(first.removeprefix(b"data: "))
+    incomplete["choices"][0]["delta"] = None
+    wire.replies.append((200, {"Content-Type": "text/event-stream"}, (first, sse(incomplete))))
+
+    with client_for(Azure) as ai:
+        events = list(ai.ask_stream_events("sample", retry=1))
+    assert len(events) == 2
+    assert isinstance(events[0], TextDelta) and events[0].text == "A"
+    assert isinstance(events[-1], Error) and events[-1].emitted_chunks == 1
+    assert len(wire.requests) == wire.closed == 1

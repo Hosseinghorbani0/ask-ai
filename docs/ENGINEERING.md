@@ -124,9 +124,15 @@ Inspect the first native result before text extraction and local schema repair. 
 
 This applies to known structured response signals. Do not infer a refusal from prose or an absent finish reason. Text and streaming contracts remain unchanged. The tests use offline SDK transports and make no claims about model behavior.
 
+### Azure annotations without text
+
+On d649392, all 12 [Azure stream cases](../tests/test_finish_reasons.py) failed against both SDK sets. Each of the four streaming APIs read `delta.content` unconditionally on nonempty choices. [Azure's streaming examples](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming) include a separate annotation without a delta. The [AutoGen report](https://github.com/microsoft/autogen/issues/6465) describes related interoperability problems.
+
+Share first-choice extraction across the OpenAI-compatible streaming paths. An omitted or null delta with filter metadata or a content_filter stop carries no text. Preserve the native reason, usage, indices and stream cleanup. The tests cover annotations before text, after the last choice and at a filtered stop. All 12 now finish with one request and one close. An unexplained null delta after text still produces an error without replay. This does not retract already delivered content or expose annotation offsets.
+
 ### Continuation
 
-- Local CPython 3.13.5 passed 1,142 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,142. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
+- Local CPython 3.13.5 passed 1,155 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,155. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Replay a chat-compatible stream containing a filtering annotation with a null delta, both before text and after a partial response. Check the native finish reason, usage, cleanup and request count in sync and async paths on both SDK sets. Compare with a truncated stream. Preserve an unknown reason when evidence is absent and avoid replay after output.
+- Investigate the [Windows 3.11 failure](https://github.com/Hosseinghorbani0/ask-ai/actions/runs/49928671221/job/153886100851) on d649392. A millisecond retry hint produced a 10.000000000000028 second sleep for a 10 second budget. Freeze the monotonic clock at 246.004 and verify that backoff and per-attempt timeouts never exceed the original cap. Keep the strict comparison.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.

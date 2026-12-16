@@ -26,6 +26,19 @@ from ..structured import (
 from ._sdk import check_structured_result, finish_reason, openai_sdk
 
 
+def _stream_text(chunk) -> Optional[str]:
+    if not chunk.choices:
+        return None
+    choice = chunk.choices[0]
+    delta = getattr(choice, "delta", None)
+    if delta is not None:
+        return delta.content
+    # Azure can send filtering annotations separately, even after the final text.
+    if getattr(choice, "content_filter_results", None) is not None or finish_reason(chunk) == "content_filter":
+        return None
+    raise ValueError("Missing delta on a chat stream choice.")
+
+
 class OpenAIProvider(BaseProvider):
     provider_name = "OpenAI"
     option_names = frozenset({"media_model"})
@@ -112,8 +125,8 @@ class OpenAIProvider(BaseProvider):
             stream = self.client.chat.completions.create(**kwargs)
             try:
                 for chunk in stream:
-                    if chunk.choices and chunk.choices[0].delta.content:
-                        yield chunk.choices[0].delta.content
+                    if text := _stream_text(chunk):
+                        yield text
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -133,8 +146,8 @@ class OpenAIProvider(BaseProvider):
             try:
                 for chunk in stream:
                     reason = finish_reason(chunk) or reason
-                    if chunk.choices and chunk.choices[0].delta.content:
-                        yield TextDelta(text=chunk.choices[0].delta.content, index=index)
+                    if text := _stream_text(chunk):
+                        yield TextDelta(text=text, index=index)
                         index += 1
                     usage = usage_from_fields(
                         getattr(chunk, "usage", None),
@@ -195,8 +208,8 @@ class OpenAIProvider(BaseProvider):
             stream = await self.async_client.chat.completions.create(**kwargs)
             try:
                 async for chunk in stream:
-                    if chunk.choices and chunk.choices[0].delta.content:
-                        yield chunk.choices[0].delta.content
+                    if text := _stream_text(chunk):
+                        yield text
             finally:
                 await close_async_resource(stream)
 
@@ -215,8 +228,8 @@ class OpenAIProvider(BaseProvider):
             try:
                 async for chunk in stream:
                     reason = finish_reason(chunk) or reason
-                    if chunk.choices and chunk.choices[0].delta.content:
-                        yield TextDelta(text=chunk.choices[0].delta.content, index=index)
+                    if text := _stream_text(chunk):
+                        yield TextDelta(text=text, index=index)
                         index += 1
                     usage = usage_from_fields(
                         getattr(chunk, "usage", None),

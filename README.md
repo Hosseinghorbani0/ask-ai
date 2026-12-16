@@ -252,6 +252,8 @@ Typed stream events include `TextDelta`, `UsageUpdate`, `Completed`, and `Error`
 
 On the development branch, use `response.finish_reason` after `ask` or `ask_async`. Typed streams expose the same field on `event.response` when you receive `Completed`. The value is the provider's original string. A token limit may appear as `length`, `max_tokens` or `MAX_TOKENS`. A missing reason stays `None`, even if the SDK ended without raising an error.
 
+Azure filter annotations can arrive separately from text. AskAI skips annotation-only chunks without emitting empty text. Check `Completed.response.finish_reason` for `content_filter` if your application needs to distinguish a filtered response from a normal stop. Earlier text may already have been delivered.
+
 ```python
 from ask_ai import Completed, Error, OpenAI
 

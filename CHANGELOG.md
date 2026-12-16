@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep Azure streaming text, usage and finish reasons intact when filter annotations arrive without a delta.
 - Stop structured requests on explicit refusals, content blocks and tool-only replies. Preserve validation retries for ordinary invalid JSON.
 - Expose the native `response.finish_reason` on text results and completed typed streams. Keep it unknown when the provider supplies no reason.
 - Include session queue time and message preparation in `total_timeout`. Discard structured results that finish validation after the deadline.
