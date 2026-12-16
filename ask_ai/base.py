@@ -205,6 +205,9 @@ class BaseProvider:
     Abstract base class for all AI providers.
     Implements the core 'ask' logic and configuration management.
     """
+    declared_capabilities = Capabilities()
+    _api_key_env = ""
+    _sdk_extra = ""
     option_names: frozenset[str] = frozenset()
     unsupported_options: frozenset[str] = frozenset()
 
@@ -320,8 +323,8 @@ class BaseProvider:
         )
 
     def capabilities(self) -> Capabilities:
-        """Return conservative capabilities for custom providers."""
-        return Capabilities()
+        """Subclasses may override this for configuration-specific capabilities."""
+        return self.declared_capabilities
 
     def _attach_metadata(
         self, response: Response, started_at: float, retry_count: int, *, stream: bool = False
@@ -503,8 +506,10 @@ class BaseProvider:
             raise
 
     def _get_api_key_env_var(self) -> str:
-        """Subclasses should return the env var name, e.g. 'OPENAI_API_KEY'"""
-        raise NotImplementedError
+        """Return the credential variable name, preserving the custom provider hook."""
+        if not self._api_key_env:
+            raise NotImplementedError
+        return self._api_key_env
 
     def _get_default_model(self) -> str:
         """Subclasses should return a default model"""

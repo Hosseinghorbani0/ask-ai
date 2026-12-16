@@ -1,6 +1,8 @@
 import argparse
+import json
 import sys
 from pathlib import Path
+from typing import Optional, TypedDict
 
 from . import Anthropic, AskAIError, Azure, Google, Groq, OpenAI, OpenRouter, __version__
 
@@ -14,16 +16,49 @@ PROVIDER_MAP = {
 }
 
 
-def main():
+class _ProviderInfo(TypedDict):
+    extra: str
+    api_key_env: str
+    capabilities: dict[str, bool]
+
+
+def _list_providers(selected: Optional[str], as_json: bool) -> None:
+    providers: dict[str, _ProviderInfo] = {
+        name: {
+            "extra": provider._sdk_extra,
+            "api_key_env": provider._api_key_env,
+            "capabilities": provider.declared_capabilities.to_dict(),
+        }
+        for name, provider in sorted(PROVIDER_MAP.items())
+        if selected is None or selected == name
+    }
+    if as_json:
+        print(json.dumps(providers, indent=2))
+        return
+    print("CLI providers and declared features (offline)")
+    for name, data in providers.items():
+        print(f"{name:<11} askai-python[{data['extra']}]  {data['api_key_env']}")
+        features = data["capabilities"]
+        print(" " * 12 + ", ".join(k for k, enabled in features.items() if enabled))
+        if name == "azure":
+            print(" " * 12 + "Set AZURE_OPENAI_ENDPOINT. Choose the deployment with")
+            print(" " * 12 + "AZURE_OPENAI_DEPLOYMENT_NAME or --model.")
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="ask-ai CLI: Ask AI anything directly from your terminal."
     )
     parser.add_argument("query", nargs="?", help="The text query to ask the AI.")
     parser.add_argument(
         "--provider", "-p",
-        default="openai",
+        default=None,
         choices=list(PROVIDER_MAP.keys()),
         help="The AI provider to use (default: openai)."
+    )
+    parser.add_argument(
+        "--list-providers", action="store_true",
+        help="Show available CLI integrations, installation extras and key variable names offline.",
     )
     parser.add_argument("--model", "-m", help="Specific model to use.")
     parser.add_argument("--output-type", choices=("image", "audio"), help="Explicitly generate media.")
@@ -31,12 +66,20 @@ def main():
     parser.add_argument("--output", type=Path, help="New media file. Existing files are never replaced.")
     parser.add_argument("--temp", type=float, help="Temperature setting.")
     parser.add_argument("--system", "-s", help="System prompt.")
-    parser.add_argument("--json", action="store_true", help="Request JSON output.")
+    parser.add_argument("--json", action="store_true", help="Request JSON output or print the provider list as JSON.")
     parser.add_argument("--stream", action="store_true", help="Enable streaming output.")
     parser.add_argument("--version", "-v", action="version", version=f"ask-ai {__version__}")
 
     args = parser.parse_args()
 
+    if args.list_providers:
+        options = (args.query, args.model, args.temp, args.system, args.output_type, args.media_model, args.output)
+        if args.stream or any(value is not None for value in options):
+            parser.error("--list-providers only accepts --provider and --json.")
+        _list_providers(args.provider, args.json)
+        return
+
+    args.provider = args.provider or "openai"
     if not args.query:
         parser.print_help()
         sys.exit(0)
@@ -87,7 +130,6 @@ def main():
                     output.write(response.media.bytes)
                 print(f"Saved to {args.output}")
             elif args.json:
-                import json
                 print(json.dumps(response.json, indent=2, ensure_ascii=False))
             else:
                 print(response.text)

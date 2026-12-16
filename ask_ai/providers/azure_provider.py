@@ -12,6 +12,8 @@ class AzureProvider(OpenAIProvider):
 
     provider_name = "Azure OpenAI"
 
+    _api_key_env = "AZURE_OPENAI_API_KEY"
+
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, endpoint: Optional[str] = None,
                  api_version: Optional[str] = None, deployment_name: Optional[str] = None,
                  strict_options: bool = False, **kwargs):
@@ -57,9 +59,6 @@ class AzureProvider(OpenAIProvider):
             self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
-
-    def _get_api_key_env_var(self):
-        return "AZURE_OPENAI_API_KEY"
 
     def _get_default_model(self):
         return None  # Must be provided — deployment-specific

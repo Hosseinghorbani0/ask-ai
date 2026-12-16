@@ -11,7 +11,7 @@ AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, A
 
 [English](README.md) · [العربية](docs/README_ar.md) · [فارسی](docs/README_fa.md) · [Español](docs/README_es.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [Türkçe](docs/README_tr.md) · [中文](docs/README_zh.md)
 
-This branch includes [unreleased changes](CHANGELOG.md#unreleased) to SDK loading, fallback cleanup, async deadlines and typed stream metadata. For the published package, see the [0.7.0 documentation](https://github.com/Hosseinghorbani0/ask-ai/tree/v0.7.0).
+This branch includes [unreleased changes](CHANGELOG.md#unreleased) to provider discovery, SDK loading, fallback cleanup, async deadlines and typed stream metadata. For the published package, see the [0.7.0 documentation](https://github.com/Hosseinghorbani0/ask-ai/tree/v0.7.0).
 
 ## Quick start
 
@@ -33,7 +33,7 @@ This call allows one generation attempt and may incur charges.
 
 **Switch to Groq** by installing `askai-python[groq]`, setting `GROQ_API_KEY` and replacing `OpenAI` with `Groq` in the import and constructor. Keep the same `client.ask(...)` and `reply.text` lines.
 
-**Exploring without a key?** Run `ask-ai --help` after installation or inspect the [offline capabilities example](examples/capabilities.py).
+**Exploring without a key?** On the development branch, run `ask-ai --list-providers` to see supported CLI integrations and their installation extras. The [offline Python example](examples/capabilities.py) reads `OpenAI.declared_capabilities` without creating a client. Both work with the core package alone.
 
 ## What you can do
 
@@ -333,7 +333,14 @@ Typed stream hooks receive completion metadata or a failure category. They omit 
 
 ## Command-line interface
 
-The `ask-ai` command is installed with the package. It supports OpenAI, Groq, Google, OpenRouter, Azure, and Anthropic:
+The `ask-ai` command is installed with the package. It supports OpenAI, Groq, Google, OpenRouter, Azure and Anthropic. On this branch, inspect declared features and configuration variable names offline. This does not check credentials, SDK installation or model availability.
+
+```bash
+ask-ai --list-providers
+ask-ai --list-providers --provider groq --json
+```
+
+After installing the matching provider extra and setting the environment variables, run a query. These requests can incur charges.
 
 ```bash
 ask-ai --provider openai "Explain recursion in one sentence."

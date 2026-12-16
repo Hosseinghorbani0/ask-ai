@@ -22,13 +22,14 @@ logger = logging.getLogger("ask_ai")
 class AnthropicProvider(BaseProvider):
     unsupported_options = frozenset({"frequency_penalty", "presence_penalty"})
 
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            streaming=True,
-            async_streaming=True,
-            structured_output=True,
-            vision=False,
-        )
+    _api_key_env = "ANTHROPIC_API_KEY"
+    _sdk_extra = "anthropic"
+    declared_capabilities = Capabilities(
+        streaming=True,
+        async_streaming=True,
+        structured_output=True,
+        vision=False,
+    )
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
@@ -55,9 +56,6 @@ class AnthropicProvider(BaseProvider):
             self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
-
-    def _get_api_key_env_var(self):
-        return "ANTHROPIC_API_KEY"
 
     def _get_default_model(self):
         return DEFAULT_ANTHROPIC_MODEL

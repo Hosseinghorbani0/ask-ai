@@ -25,6 +25,8 @@ for name in ask_ai.__all__:
     getattr(ask_ai, name)
 for name in ask_ai.providers.__all__:
     assert getattr(ask_ai, name) is getattr(ask_ai.providers, name)
+sys.argv = ["ask-ai", "--list-providers"]
+ask_ai.cli.main()
 for flag in ("--version", "--help"):
     sys.argv = ["ask-ai", flag]
     try:

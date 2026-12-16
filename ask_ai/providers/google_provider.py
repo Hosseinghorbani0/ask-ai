@@ -48,13 +48,14 @@ async def _register_response(response) -> None:
 
 
 class GoogleProvider(BaseProvider):
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            streaming=True,
-            async_streaming=True,
-            structured_output=True,
-            vision=False,
-        )
+    _api_key_env = "GOOGLE_API_KEY"
+    _sdk_extra = "google"
+    declared_capabilities = Capabilities(
+        streaming=True,
+        async_streaming=True,
+        structured_output=True,
+        vision=False,
+    )
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
@@ -63,9 +64,6 @@ class GoogleProvider(BaseProvider):
 
         self.client = self._create_client(self._timeout_ms(self.config))
         self.model_name = self.model
-
-    def _get_api_key_env_var(self):
-        return "GOOGLE_API_KEY"
 
     def _get_default_model(self):
         return DEFAULT_GOOGLE_MODEL

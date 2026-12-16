@@ -22,16 +22,17 @@ class OpenAIProvider(BaseProvider):
     provider_name = "OpenAI"
     option_names = frozenset({"media_model"})
 
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            streaming=True,
-            async_streaming=True,
-            structured_output=True,
-            tool_calls=False,
-            image_generation=True,
-            audio_generation=True,
-            vision=False,
-        )
+    _api_key_env = "OPENAI_API_KEY"
+    _sdk_extra = "openai"
+    declared_capabilities = Capabilities(
+        streaming=True,
+        async_streaming=True,
+        structured_output=True,
+        tool_calls=False,
+        image_generation=True,
+        audio_generation=True,
+        vision=False,
+    )
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
@@ -58,9 +59,6 @@ class OpenAIProvider(BaseProvider):
             self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
-
-    def _get_api_key_env_var(self):
-        return "OPENAI_API_KEY"
 
     def _get_default_model(self):
         return DEFAULT_OPENAI_MODEL

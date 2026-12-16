@@ -21,8 +21,9 @@ logger = logging.getLogger("ask_ai")
 
 
 class GroqProvider(BaseProvider):
-    def capabilities(self) -> Capabilities:
-        return Capabilities(streaming=True, async_streaming=True, structured_output=True)
+    _api_key_env = "GROQ_API_KEY"
+    _sdk_extra = "groq"
+    declared_capabilities = Capabilities(streaming=True, async_streaming=True, structured_output=True)
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
@@ -49,9 +50,6 @@ class GroqProvider(BaseProvider):
             self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
-
-    def _get_api_key_env_var(self):
-        return "GROQ_API_KEY"
 
     def _get_default_model(self):
         return DEFAULT_GROQ_MODEL

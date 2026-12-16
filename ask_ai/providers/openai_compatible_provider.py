@@ -13,6 +13,8 @@ class OpenAICompatibleProvider(OpenAIProvider):
     provider_name = "OpenAI-compatible"
     option_names = frozenset()
 
+    declared_capabilities = Capabilities(streaming=True, async_streaming=True)
+
     def __init__(
         self,
         base_url: str,
@@ -52,12 +54,6 @@ class OpenAICompatibleProvider(OpenAIProvider):
         )
         self._disable_redirects(self.client)
         self._async_client = None
-
-    def capabilities(self) -> Capabilities:
-        return Capabilities(streaming=True, async_streaming=True)
-
-    def _get_api_key_env_var(self):
-        return "OPENAI_API_KEY"
 
     def _get_default_model(self):
         return None

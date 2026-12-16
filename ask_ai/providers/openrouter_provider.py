@@ -11,13 +11,13 @@ from .openai_provider import OpenAIProvider
 class OpenRouterProvider(OpenAIProvider):
     provider_name = "OpenRouter"
 
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            streaming=True,
-            async_streaming=True,
-            structured_output=True,
-            image_generation=True,
-        )
+    _api_key_env = "OPENROUTER_API_KEY"
+    declared_capabilities = Capabilities(
+        streaming=True,
+        async_streaming=True,
+        structured_output=True,
+        image_generation=True,
+    )
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, strict_options: bool = False, **kwargs):
         BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)
@@ -47,9 +47,6 @@ class OpenRouterProvider(OpenAIProvider):
             self._disable_redirects(self._async_client)
         self._check_async_client_loop()
         return self._async_client
-
-    def _get_api_key_env_var(self):
-        return "OPENROUTER_API_KEY"
 
     def _get_default_model(self):
         return DEFAULT_OPENROUTER_MODEL

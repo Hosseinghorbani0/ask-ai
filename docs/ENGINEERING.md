@@ -55,3 +55,9 @@ This is a regression check, not complete static coverage. Provider SDKs are opti
 The SDK now reuses request metadata for typed streams. Only the last usage snapshot is used. [OpenAI's streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) describes why an interrupted stream may lack a final usage report. Following [OpenTelemetry's separation between metrics and content](https://opentelemetry.io/blog/2026/genai-observability/), new stream hooks receive metadata without response contents or tool arguments. No exporter or dependency is installed. Legacy response callbacks retain their existing response field.
 
 [Regression cases](../tests/test_stream_observability.py) include an observer whose cost calculation raises a provider timeout. Before isolation, a successful response could be replayed on a second provider. Pricing for a reported generation is an estimate. It excludes unreported attempts, discounts, cache pricing and media. Direct text streams stay incremental and do not retain full output for telemetry.
+
+### Offline provider discovery
+
+The old capabilities example needed a vendor package and created an HTTP client with a placeholder key. A frozen `declared_capabilities` value now describes each built-in integration before construction. The instance method still supports custom overrides. The CLI lists only selectable integrations and prints variable names, not environment contents. It intentionally makes no inference about the account or installed SDK. The generic compatible adapter remains Python-only.
+
+With the same import probe as above, the development checkout after this change measured 47.7 ms median, 128 additional modules and no vendor imports. A core-only subprocess verifies both the CLI and absent optional dependencies. The local 3.13.5 run passed 735 tests with 86% statement coverage. The only warning was the existing `safe_mode` deprecation.
