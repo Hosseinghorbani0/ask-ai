@@ -1,11 +1,13 @@
 import atexit
 import base64
+import builtins
 import hashlib
 import logging
 import os
 import platform
 import struct
 import subprocess
+import sys
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -218,7 +220,7 @@ class MediaObject:
         """Calculates SHA256 cryptographic hash of the media data."""
         return hashlib.sha256(self._data).hexdigest()
 
-    def save(self, destination: Union[str, Path, BinaryIO]) -> Path:
+    def save(self, destination: Union[str, os.PathLike[str], BinaryIO]) -> Path:
         """
         Saves media payload to a file path or binary stream.
 
@@ -228,7 +230,7 @@ class MediaObject:
             Path object pointing to saved location, or Path('stream') if saved to IO.
         """
         try:
-            if hasattr(destination, "write"):
+            if not isinstance(destination, (str, os.PathLike)):
                 destination.write(self._data)
                 destination.flush()
                 return Path("stream")
@@ -288,7 +290,7 @@ class MediaObject:
     def __len__(self) -> int:
         return len(self._data)
 
-    def __bytes__(self) -> bytes:
+    def __bytes__(self) -> builtins.bytes:
         return self._data
 
     def __bool__(self) -> bool:
@@ -418,7 +420,7 @@ class AudioObject(MediaObject):
 
         try:
             # 1. Native Windows WAV Playback via winsound
-            if sys_name == "Windows" and self._format == "wav":
+            if sys.platform == "win32" and self._format == "wav":
                 import winsound
                 winsound.PlaySound(str(temp_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
                 return
@@ -471,7 +473,7 @@ def _open_file_with_os(path: Path) -> None:
     str_path = str(path)
     try:
         sys_name = platform.system()
-        if sys_name == "Windows":
+        if sys.platform == "win32":
             os.startfile(str_path)
         elif sys_name == "Darwin":
             subprocess.Popen(["open", str_path])

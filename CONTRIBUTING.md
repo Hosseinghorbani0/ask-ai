@@ -17,9 +17,10 @@ python -m venv .venv
 Activate it with `source .venv/bin/activate` on macOS or Linux, or `.\\.venv\\Scripts\\Activate.ps1` in PowerShell. Then run the following commands.
 
 ```sh
-python -m pip install -e ".[all]" pytest ruff
+python -m pip install -e ".[all]" pytest ruff mypy
 python -m pytest -q
 ruff check .
+mypy ask_ai tests/typing_contracts.py --ignore-missing-imports --check-untyped-defs
 ```
 
 The standard tests work without provider credentials. [Live checks](docs/SMOKE_TEST.md) are optional and may incur charges.

@@ -40,8 +40,8 @@ def _schema_for_type(annotation: Any) -> dict[str, Any]:
             float: "number",
             type(None): "null",
         }
-        value_type = literal_types.get(type(values[0]), "string") if values else "string"
-        return {"type": value_type, "enum": values}
+        literal_type = literal_types.get(type(values[0]), "string") if values else "string"
+        return {"type": literal_type, "enum": values}
     if origin is tuple and args and args[-1] is not Ellipsis:
         return {
             "type": "array",
@@ -99,7 +99,7 @@ def json_schema_for_model(model_class: Any) -> Optional[dict[str, Any]]:
         return deepcopy(model_class.model_json_schema())
     if hasattr(model_class, "schema"):
         return deepcopy(model_class.schema())
-    if is_dataclass(model_class):
+    if isinstance(model_class, type) and is_dataclass(model_class):
         hints = get_type_hints(model_class)
         properties = {
             field.name: _schema_for_type(hints.get(field.name, Any))
@@ -307,7 +307,7 @@ def _parse_structured_value(value: Any, expected: Any) -> Any:
             except StructuredValidationError:
                 pass
         raise StructuredValidationError("Value does not match any union type.")
-    if is_dataclass(expected):
+    if isinstance(expected, type) and is_dataclass(expected):
         return _validate_dataclass(expected, value)
     if hasattr(expected, "__required_keys__"):
         return _validate_typed_dict(expected, value)
@@ -451,7 +451,7 @@ def parse_structured(text: str, model_class: Any) -> Any:
         except Exception as error:
             raise StructuredValidationError(f"JSON Schema validation failed: {error}") from error
         return data
-    if is_dataclass(model_class):
+    if isinstance(model_class, type) and is_dataclass(model_class):
         return _validate_dataclass(model_class, data)
     if hasattr(model_class, "__required_keys__"):
         return _validate_typed_dict(model_class, data)

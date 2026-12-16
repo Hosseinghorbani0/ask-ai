@@ -1,5 +1,7 @@
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Generic, Optional, TypeVar
+
+_ResponseT = TypeVar("_ResponseT")
 
 
 @dataclass(frozen=True)
@@ -23,8 +25,8 @@ class UsageUpdate:
 
 
 @dataclass(frozen=True)
-class Completed:
-    response: Any
+class Completed(Generic[_ResponseT]):
+    response: _ResponseT
     usage: Optional[UsageUpdate] = None
 
 

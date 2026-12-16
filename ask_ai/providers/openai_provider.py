@@ -1,4 +1,5 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
+from typing import Optional
 
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
@@ -32,7 +33,7 @@ class OpenAIProvider(BaseProvider):
             vision=False,
         )
 
-    def __init__(self, api_key: str = None, model: str = None, **kwargs):
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if not self.api_key:
             raise APIKeyError("OpenAI API Key is missing. Set OPENAI_API_KEY env var or pass api_key=")
@@ -66,7 +67,7 @@ class OpenAIProvider(BaseProvider):
 
     # ─── Sync ──────────────────────────────────────────────
 
-    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         # Explicit media
         if output_type == "image":
             return self._generate_image(messages, config)
@@ -141,7 +142,7 @@ class OpenAIProvider(BaseProvider):
 
     # ─── Async ─────────────────────────────────────────────
 
-    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         self._check_async_client_loop()
         if output_type == "image":
             return await self._generate_image_async(messages, config)
@@ -169,7 +170,7 @@ class OpenAIProvider(BaseProvider):
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "API") from e
 
-    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncIterator[str]:
+    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         """Async streaming — yields text chunks."""
         self._check_async_client_loop()
         try:

@@ -43,3 +43,9 @@ The first Linux run passed, but three Windows 3.11 tests caught raw timeouts and
 A single process issuing 1,000 calls on short-lived offline providers added 1,000 keys to `copy_context()` at 2550b5e, even after garbage collection. After the change it added zero. This was retention of [context variables](https://docs.python.org/3/library/contextvars.html#contextvars.ContextVar), not evidence that entire clients or prompts were retained.
 
 Each request budget now counts transport retries at dispatch. A backoff interrupted before dispatch adds zero. Schema fallback and validation consume attempts separately. A nested request must never overwrite a parent request's metadata. The private last-call diagnostic uses a single context variable with weak keys and copy-on-write isolation. See [retry regression tests](../tests/test_retry_accounting.py).
+
+### Consumer type contracts
+
+The old CI target checked one adapter. Running mypy 2.4.1 across the package after the dispatch work reported 53 errors in 11 files, including newly introduced closeable iterator annotations. Checking unannotated function bodies exposed two more. The [contributor command](../CONTRIBUTING.md#run-the-checks) now covers all 27 modules and [consumer examples](../tests/typing_contracts.py). Keep those examples independent of vendor credentials. The SDK exports `StreamEvent` so narrowing `Completed` exposes a `Response`, and the provider type survives context management and `use()`.
+
+This is a regression check, not complete static coverage. Provider SDKs are optional, external imports may lack types, and extension points still use `Any`.

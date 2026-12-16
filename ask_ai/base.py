@@ -6,13 +6,13 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import aclosing, closing
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union
 
 from ._budget import RequestBudget, RetryDiagnostic, count
 from ._dispatch import (
@@ -37,6 +37,9 @@ from .exceptions import (
 )
 from .media import AudioObject, ImageObject
 from .observability import Observability, ResponseMetadata, Usage
+
+if TYPE_CHECKING:
+    from .session import ConversationSession
 
 logger = logging.getLogger("ask_ai")
 DEFAULT_RETRY_COUNT = 2
@@ -91,7 +94,7 @@ class Response:
         text: str = "",
         media: Union[ImageObject, AudioObject, None] = None,
         response_model: Any = None,
-        metadata: Any = None,
+        metadata: Optional[ResponseMetadata] = None,
         usage: Optional[Usage] = None,
         **kwargs,
     ):
@@ -165,19 +168,23 @@ class Response:
                 f.write(self.text)
 
 
+StreamEvent = Union[TextDelta, ToolCall, UsageUpdate, Error, Completed[Response]]
+_ProviderT = TypeVar("_ProviderT", bound="BaseProvider")
+
+
 class BaseProvider:
     """
     Abstract base class for all AI providers.
     Implements the core 'ask' logic and configuration management.
     """
-    option_names = frozenset()
+    option_names: frozenset[str] = frozenset()
     unsupported_options: frozenset[str] = frozenset()
 
     def __init__(
         self,
-        api_key: str = None,
-        model: str = None,
-        persona: str = None,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        persona: Optional[str] = None,
         strict_options: bool = False,
         **kwargs,
     ):
@@ -190,13 +197,13 @@ class BaseProvider:
         self.persona = persona
         self.config = AdvancedConfig(**kwargs)
         self._middleware: list[Observability] = []
-        self._async_client_loop_ref = None
+        self._async_client_loop_ref: Optional[weakref.ReferenceType[asyncio.AbstractEventLoop]] = None
 
     @staticmethod
     def _disable_redirects(client: Any) -> None:
         # SDK-managed HTTPX clients often replay POST bodies on 307/308 by default.
         transport = getattr(client, "_client", None)
-        if hasattr(transport, "follow_redirects"):
+        if transport is not None and hasattr(transport, "follow_redirects"):
             transport.follow_redirects = False
 
     def _check_async_client_loop(self) -> None:
@@ -228,13 +235,13 @@ class BaseProvider:
         finally:
             self.close()
 
-    def __enter__(self):
+    def __enter__(self: _ProviderT) -> _ProviderT:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         self.close()
 
-    async def __aenter__(self):
+    async def __aenter__(self: _ProviderT) -> _ProviderT:
         return self
 
     async def __aexit__(self, exc_type, exc_value, traceback) -> None:
@@ -258,7 +265,7 @@ class BaseProvider:
     def _validate_option_names(options, allowed, strict=False):
         validate_option_names(options, allowed, strict)
 
-    def use(self, middleware: Observability) -> "BaseProvider":
+    def use(self: _ProviderT, middleware: Observability) -> _ProviderT:
         """Attach optional observability middleware and return this provider."""
         self._middleware.append(middleware)
         return self
@@ -268,7 +275,7 @@ class BaseProvider:
         max_messages: Optional[int] = None,
         strict_options: Optional[bool] = None,
         **kwargs,
-    ):
+    ) -> "ConversationSession":
         kwargs = expand_options(kwargs)
         strict = (
             getattr(self, "strict_options", False)
@@ -511,7 +518,7 @@ class BaseProvider:
             response_model, validation_retries, started_at,
         )
 
-    def ask_stream(self, query: str, **kwargs) -> Iterator[str]:
+    def ask_stream(self, query: str, **kwargs) -> Generator[str, None, None]:
         """
         Streaming text generation. Yields text chunks.
         """
@@ -562,7 +569,7 @@ class BaseProvider:
             config=final_config,
         )
 
-    def ask_stream_events(self, query: str, **kwargs) -> Iterator[Any]:
+    def ask_stream_events(self, query: str, **kwargs) -> Generator[StreamEvent, None, None]:
         """Yield typed events while preserving the legacy text stream API."""
         fallback_providers = kwargs.pop("providers", None) or kwargs.pop("fallback", None)
         if fallback_providers:
@@ -687,7 +694,7 @@ class BaseProvider:
             response_model, validation_retries, started_at,
         )
 
-    async def ask_stream_async(self, query: str, **kwargs) -> AsyncIterator[str]:
+    async def ask_stream_async(self, query: str, **kwargs) -> AsyncGenerator[str, None]:
         """
         Async streaming text generation. Yields text chunks.
         """
@@ -740,7 +747,7 @@ class BaseProvider:
             async for chunk in stream:
                 yield chunk
 
-    async def ask_stream_events_async(self, query: str, **kwargs) -> AsyncIterator[Any]:
+    async def ask_stream_events_async(self, query: str, **kwargs) -> AsyncGenerator[StreamEvent, None]:
         """Yield typed events while preserving the legacy async text stream API."""
         fallback_providers = kwargs.pop("providers", None) or kwargs.pop("fallback", None)
         if fallback_providers:
@@ -1241,11 +1248,11 @@ class BaseProvider:
 
     # ─── Abstract Methods (Subclasses Must Implement) ──────
 
-    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         """Sync request — subclasses must implement."""
         raise NotImplementedError
 
-    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         """Async request — subclasses should override for native async."""
         # Default fallback: run sync in thread pool
         loop = asyncio.get_running_loop()
@@ -1260,7 +1267,7 @@ class BaseProvider:
         for index, chunk in enumerate(self._send_request_stream(messages, config)):
             yield TextDelta(text=chunk, index=index)
 
-    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncIterator[str]:
+    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         """Async streaming — subclasses should override for native async."""
         loop = asyncio.get_running_loop()
         items: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)

@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 
 from ..base import BaseProvider
 from ..exceptions import APIKeyError, ProviderError
@@ -11,8 +12,8 @@ class AzureProvider(OpenAIProvider):
 
     provider_name = "Azure OpenAI"
 
-    def __init__(self, api_key: str = None, model: str = None, endpoint: str = None,
-                 api_version: str = None, deployment_name: str = None,
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, endpoint: Optional[str] = None,
+                 api_version: Optional[str] = None, deployment_name: Optional[str] = None,
                  strict_options: bool = False, **kwargs):
         model = model or deployment_name or os.environ.get("AZURE_OPENAI_DEPLOYMENT_NAME")
         BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)

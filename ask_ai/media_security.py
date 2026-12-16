@@ -43,10 +43,12 @@ class MediaPolicy:
                 raise MediaSecurityError(
                     f"Unable to resolve media host: {hostname}"
                 ) from error
-            addresses = [
-                ipaddress.ip_address(result[4][0].split("%", 1)[0])
-                for result in address_info
-            ]
+            addresses = []
+            for result in address_info:
+                host = result[4][0]
+                if not isinstance(host, str):
+                    raise MediaSecurityError("Media host returned an invalid address.")
+                addresses.append(ipaddress.ip_address(host.split("%", 1)[0]))
         if not addresses:
             raise MediaSecurityError(f"Media host resolved to no addresses: {hostname}")
         if not self.allow_private:
@@ -187,6 +189,8 @@ def _create_pinned_transport(httpx, hostname: str, addresses: list[str]):
                     )
                 except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
                     last_error = error
+            if last_error is None:
+                raise httpcore.ConnectError("No validated media addresses available.")
             raise last_error
 
     transport = httpx.HTTPTransport()

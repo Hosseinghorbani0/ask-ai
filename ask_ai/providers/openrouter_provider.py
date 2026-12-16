@@ -1,3 +1,4 @@
+from typing import Optional
 
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
@@ -18,7 +19,7 @@ class OpenRouterProvider(OpenAIProvider):
             image_generation=True,
         )
 
-    def __init__(self, api_key: str = None, model: str = None, strict_options: bool = False, **kwargs):
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, strict_options: bool = False, **kwargs):
         BaseProvider.__init__(self, api_key=api_key, model=model, strict_options=strict_options, **kwargs)
         if not self.api_key:
             raise APIKeyError("OpenRouter API Key is missing. Set OPENROUTER_API_KEY env var or pass api_key=")

@@ -4,7 +4,16 @@ import asyncio
 import logging
 import sys
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+)
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Optional, TypeVar
 
@@ -74,7 +83,7 @@ async def _aclose(resource: Any) -> None:
         _close_warning(resource, exc)
 
 
-def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Iterator[_T]:
+def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Generator[_T, None, None]:
     iterator = iter(stream)
     try:
         while True:
@@ -90,7 +99,7 @@ def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Iterator[_T]
         _close(iterator)
 
 
-async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> AsyncIterator[_T]:
+async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> AsyncGenerator[_T, None]:
     iterator = aiter(stream)
     try:
         while True:

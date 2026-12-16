@@ -1,6 +1,6 @@
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Generator, Iterable
 from contextlib import aclosing, closing
 from dataclasses import fields
 from typing import Any, Optional
@@ -129,7 +129,7 @@ class Router:
                 check_deadline(deadline)
         raise ProviderError(f"All routed providers failed: {errors}") from last_error
 
-    def ask_stream(self, query: str, **kwargs: Any):
+    def ask_stream(self, query: str, **kwargs: Any) -> Generator[str, None, None]:
         errors = []
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)
@@ -153,7 +153,7 @@ class Router:
                 check_deadline(deadline)
         raise ProviderError(f"All routed providers failed: {errors}") from last_error
 
-    async def ask_stream_async(self, query: str, **kwargs: Any):
+    async def ask_stream_async(self, query: str, **kwargs: Any) -> AsyncGenerator[str, None]:
         errors = []
         last_error = None
         providers, call_kwargs, deadline = self._request_plan(kwargs)

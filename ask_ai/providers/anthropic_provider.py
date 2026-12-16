@@ -1,5 +1,6 @@
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
+from typing import Optional
 
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
@@ -29,7 +30,7 @@ class AnthropicProvider(BaseProvider):
             vision=False,
         )
 
-    def __init__(self, api_key: str = None, model: str = None, **kwargs):
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if not self.api_key:
             raise APIKeyError("Anthropic API Key is missing. Set ANTHROPIC_API_KEY env var or pass api_key=")
@@ -109,7 +110,7 @@ class AnthropicProvider(BaseProvider):
 
     # ─── Sync ──────────────────────────────────────────────
 
-    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         if output_type in ("image", "audio"):
             raise MediaTypeNotSupportedError(f"Anthropic provider does not support {output_type} generation.")
 
@@ -165,7 +166,7 @@ class AnthropicProvider(BaseProvider):
 
     # ─── Async ─────────────────────────────────────────────
 
-    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    async def _send_request_async(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         self._check_async_client_loop()
         if output_type in ("image", "audio"):
             raise MediaTypeNotSupportedError(f"Anthropic provider does not support {output_type} generation.")
@@ -195,7 +196,7 @@ class AnthropicProvider(BaseProvider):
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "API") from e
 
-    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncIterator[str]:
+    async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         self._check_async_client_loop()
         """Async streaming with Anthropic."""
         try:

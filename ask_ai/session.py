@@ -1,7 +1,7 @@
 import asyncio
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing
 from typing import Any, Optional
 
@@ -53,11 +53,11 @@ class ConversationSession:
             return [request_messages[0], *self.messages, request_messages[-1]]
         return [*self.messages, *request_messages]
 
-    def ask(self, query: str, **kwargs: Any):
+    def ask(self, query: str, **kwargs: Any) -> Response:
         with self._sync_lock:
             return self._ask_locked(query, kwargs)
 
-    def _ask_locked(self, query: str, kwargs: dict[str, Any]):
+    def _ask_locked(self, query: str, kwargs: dict[str, Any]) -> Response:
         self._validate_options(kwargs)
         started_at = time.perf_counter()
         config = self.provider._build_final_config(kwargs, defaults=self.defaults)
@@ -77,11 +77,11 @@ class ConversationSession:
         self._trim()
         return response
 
-    async def ask_async(self, query: str, **kwargs: Any):
+    async def ask_async(self, query: str, **kwargs: Any) -> Response:
         async with self._async_lock:
             return await self._ask_async_locked(query, kwargs)
 
-    async def _ask_async_locked(self, query: str, kwargs: dict[str, Any]):
+    async def _ask_async_locked(self, query: str, kwargs: dict[str, Any]) -> Response:
         self._validate_options(kwargs)
         started_at = time.perf_counter()
         config = self.provider._build_final_config(kwargs, defaults=self.defaults)
@@ -101,7 +101,7 @@ class ConversationSession:
         self._trim()
         return response
 
-    def ask_stream(self, query: str, **kwargs: Any) -> Iterator[str]:
+    def ask_stream(self, query: str, **kwargs: Any) -> Generator[str, None, None]:
         with self._sync_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()
@@ -127,7 +127,7 @@ class ConversationSession:
             )
             self._trim()
 
-    async def ask_stream_async(self, query: str, **kwargs: Any) -> AsyncIterator[str]:
+    async def ask_stream_async(self, query: str, **kwargs: Any) -> AsyncGenerator[str, None]:
         async with self._async_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()

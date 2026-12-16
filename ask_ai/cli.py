@@ -62,7 +62,7 @@ def main():
         ai = provider_class(**init_kwargs)
 
         # Build ask kwargs
-        ask_kwargs = {}
+        ask_kwargs: dict[str, object] = {}
         if args.output_type:
             ask_kwargs.update(output_type=args.output_type, media_model=args.media_model)
         if args.temp is not None:

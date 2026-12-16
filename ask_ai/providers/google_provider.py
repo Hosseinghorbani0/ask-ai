@@ -1,9 +1,9 @@
 import inspect
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import AsyncExitStack, ExitStack, aclosing, closing
 from contextvars import ContextVar
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
@@ -18,6 +18,13 @@ from ..structured import (
     strict_json_schema,
 )
 from ._sdk import google_sdk
+
+if TYPE_CHECKING:
+    import httpx
+    import httpx2
+
+    _ClientType = Union[type[httpx.AsyncClient], type[httpx2.AsyncClient]]
+
 
 logger = logging.getLogger("ask_ai")
 
@@ -49,7 +56,7 @@ class GoogleProvider(BaseProvider):
             vision=False,
         )
 
-    def __init__(self, api_key: str = None, model: str = None, **kwargs):
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if not self.api_key:
             raise APIKeyError("Google API Key is missing. Set GOOGLE_API_KEY env var or pass api_key=")
@@ -74,11 +81,14 @@ class GoogleProvider(BaseProvider):
         genai = google_sdk()
         # Pin the public HTTPX client so installing aiohttp cannot bypass our
         # response-close hook or change the SDK's retry and redirect behavior.
+        async_client: _ClientType
         if getattr(genai, "__version__", "").startswith("3."):
-            import httpx2 as http
+            import httpx2
+            async_client = httpx2.AsyncClient
         else:
-            import httpx as http
-        self._stream_client = http.AsyncClient(
+            import httpx
+            async_client = httpx.AsyncClient
+        self._stream_client = async_client(
             event_hooks={"response": [_register_response]}, follow_redirects=False,
             timeout=timeout_ms / 1000,
         )
@@ -174,7 +184,7 @@ class GoogleProvider(BaseProvider):
 
     # ─── Sync ──────────────────────────────────────────────
 
-    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: str = None) -> Response:
+    def _send_request(self, messages: list[dict[str, str]], config: AdvancedConfig, output_type: Optional[str] = None) -> Response:
         if output_type in ("image", "audio"):
             raise MediaTypeNotSupportedError("Google provider currently supports text generation primarily.")
 
@@ -255,7 +265,7 @@ class GoogleProvider(BaseProvider):
         self,
         messages: list[dict[str, str]],
         config: AdvancedConfig,
-        output_type: str = None,
+        output_type: Optional[str] = None,
     ) -> Response:
         self._check_async_client_loop()
         if output_type in ("image", "audio"):
@@ -304,7 +314,7 @@ class GoogleProvider(BaseProvider):
                 async for chunk in iterator:
                     yield chunk
 
-    async def _send_request_stream_async(self, messages, config) -> AsyncIterator[str]:
+    async def _send_request_stream_async(self, messages, config) -> AsyncGenerator[str, None]:
         self._check_async_client_loop()
         try:
             contents, request = self._request_args(messages, config)

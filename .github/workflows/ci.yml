@@ -34,7 +34,7 @@ jobs:
         run: python -m pytest -q
       - name: Type-check with mypy
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
-        run: mypy ask_ai/providers/openai_compatible_provider.py --ignore-missing-imports --follow-imports=silent
+        run: mypy ask_ai tests/typing_contracts.py --ignore-missing-imports --check-untyped-defs
       - name: Build and verify distributions
         run: |
           python -m build

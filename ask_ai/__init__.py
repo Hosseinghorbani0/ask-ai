@@ -4,7 +4,7 @@ ask-ai: A minimal Python SDK to switch between LLM providers in one line.
 
 __version__ = "0.7.0"
 
-from .base import Response
+from .base import Response, StreamEvent
 from .capabilities import Capabilities
 from .config import AdvancedConfig
 from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate
@@ -66,6 +66,7 @@ __all__ = [
     "StreamNotSupportedError",
     "StructuredValidationError",
     "parse_structured",
+    "StreamEvent",
     "TextDelta",
     "ToolCall",
     "UsageUpdate",
