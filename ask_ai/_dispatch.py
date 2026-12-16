@@ -36,6 +36,11 @@ def check_deadline(deadline: Optional[float]) -> None:
         remaining(deadline)
 
 
+async def before_redispatch() -> None:
+    """Deliver queued cancellation even when the previous adapter never suspended."""
+    await asyncio.sleep(0)
+
+
 async def await_before(start: Callable[[], Awaitable[_T]], deadline: Optional[float]) -> _T:
     """Start only while time remains. Await cancellation and reject a late result."""
     if deadline is None:

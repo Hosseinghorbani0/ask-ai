@@ -6,7 +6,7 @@ from dataclasses import fields
 from typing import Any, Optional
 
 from ._budget import RequestBudget, count
-from ._dispatch import aiter_before, await_before, check_deadline, iter_before, remaining
+from ._dispatch import aiter_before, await_before, before_redispatch, check_deadline, iter_before, remaining
 from .base import BaseProvider
 from .capabilities import Capabilities
 from .config import expand_options
@@ -118,6 +118,8 @@ class Router:
         for provider in providers:
             if not call_kwargs["_budget"].available:
                 break
+            if last_error is not None:
+                await before_redispatch()
             try:
                 options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
                 return await await_before(lambda: provider.ask_async(query, **options), deadline)
@@ -160,6 +162,8 @@ class Router:
         for provider in providers:
             if not call_kwargs["_budget"].available:
                 break
+            if last_error is not None:
+                await before_redispatch()
             emitted = False
             try:
                 options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))

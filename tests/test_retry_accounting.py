@@ -117,3 +117,78 @@ def test_transport_retries_accumulate_across_validation_rounds(use_async, monkey
     assert response.parsed == Result(True)
     assert client.calls == 4
     assert response.metadata.retry_count == 2
+
+
+@pytest.mark.parametrize("mode", ["direct", "routed", "chunks", "routed_chunks", "events"])
+def test_cancel_at_provider_boundary_skips_backup(mode):
+    from ask_ai import Router
+
+    calls = []
+
+    class ImmediateFailure(ObservableProvider):
+        async def _send_request_async(self, *args):
+            calls.append(self)
+            asyncio.current_task().cancel()
+            raise ProviderTimeoutError("offline")
+
+        async def _send_request_stream_async(self, *args):
+            yield await self._send_request_async(*args)
+
+    async def run():
+        first, backup = ImmediateFailure(api_key="a"), ImmediateFailure(api_key="b")
+        options = dict(retry=0)
+        target = first
+        if mode.startswith("routed"):
+            target = Router([first, backup])
+        else:
+            options.update(providers=[first, backup])
+
+        async def request():
+            if "chunks" in mode:
+                return [item async for item in target.ask_stream_async("q", **options)]
+            if mode == "events":
+                return [item async for item in target.ask_stream_events_async("q", **options)]
+            return await target.ask_async("q", **options)
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(request())
+        assert calls == [first]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "seconds, milliseconds, expected",
+    [
+        ("4", "12500", 12.5),
+        ("16", "12500", 16.0),
+        ("not a time", "12500", 12.5),
+        ("16", "invalid", 16.0),
+        ("16", "-2000", 16.0),
+        ("nan", "inf", 2.0),
+        ("Sun, 06 Nov 1994 08:49:37 GMT", "12500", 12.5),
+    ],
+)
+def test_retry_hints_respect_longest_valid_delay(monkeypatch, seconds, milliseconds, expected):
+    from ask_ai.base import _retry_delay
+    from ask_ai.exceptions import map_provider_exception
+
+    monkeypatch.setattr("ask_ai.base.random.uniform", lambda *_: 0)
+    error = ProviderTimeoutError()
+    error.headers = {"ReTry-AfteR": seconds, "Retry-After-MS": milliseconds, "X-Other": "private"}
+    assert _retry_delay(error, 1) == expected
+
+    sdk_error = RuntimeError("timeout")
+    sdk_error.headers = error.headers
+    mapped = map_provider_exception(sdk_error, "test")
+    assert _retry_delay(mapped, 1) == expected
+    assert not hasattr(mapped, "headers")
+
+
+def test_unrepresentable_millisecond_wait_stops_before_sleep():
+    from ask_ai.base import _retry_delay
+
+    error = ProviderTimeoutError()
+    error.retry_after_ms = "1e30"
+    with pytest.raises(ProviderTimeoutError, match="supported wait"):
+        _retry_delay(error, 1)

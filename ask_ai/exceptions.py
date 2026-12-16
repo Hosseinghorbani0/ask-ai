@@ -1,4 +1,7 @@
+from collections.abc import Mapping
 from typing import Optional, Union
+
+_RetryHint = Optional[Union[str, float]]
 
 
 class AskAIError(Exception):
@@ -23,7 +26,8 @@ class AskAIRateLimitError(AskAIError):
 
 class ProviderError(AskAIError):
     """Raised when the provider API fails (e.g. 500 error or bad request)."""
-    retry_after: Optional[Union[str, float]] = None
+    retry_after: _RetryHint = None
+    retry_after_ms: _RetryHint = None
 
 
 def safe_provider_error_label(provider: str, error: Exception) -> str:
@@ -146,16 +150,26 @@ def _classify_provider_exception(error: Exception, provider: str, operation: str
     return ProviderError(f"{prefix}: {type(error).__name__}")
 
 
+def _retry_hints(error: Exception) -> tuple[_RetryHint, _RetryHint]:
+    """Keep just the two delay fields from SDK responses and custom providers."""
+    seconds = getattr(error, "retry_after", None)
+    milliseconds = getattr(error, "retry_after_ms", None)
+    for source in (getattr(error, "response", None), error):
+        headers = getattr(source, "headers", None)
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                key = str(name).lower()
+                if seconds is None and key == "retry-after":
+                    seconds = value
+                if milliseconds is None and key == "retry-after-ms":
+                    milliseconds = value
+    return seconds, milliseconds
+
+
 def map_provider_exception(error: Exception, provider: str, operation: str = "request") -> ProviderError:
     """Keep the retry hint without exposing SDK headers, credentials or response bodies."""
     if isinstance(error, ProviderError):
         return error
     mapped = _classify_provider_exception(error, provider, operation)
-    hint = getattr(error, "retry_after", None)
-    for source in (getattr(error, "response", None), error):
-        headers = getattr(source, "headers", None)
-        if hint is None and headers is not None:
-            hint = headers.get("Retry-After", headers.get("retry-after"))
-    if hint is not None:
-        mapped.retry_after = hint
+    mapped.retry_after, mapped.retry_after_ms = _retry_hints(error)
     return mapped

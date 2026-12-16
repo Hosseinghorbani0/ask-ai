@@ -20,6 +20,7 @@ from ._dispatch import (
     aiter_before,
     async_fallback_client,
     await_before,
+    before_redispatch,
     check_deadline,
     close_async_resource,
     fallback_client,
@@ -35,6 +36,7 @@ from .exceptions import (
     ProviderError,
     ProviderTimeoutError,
     StructuredValidationError,
+    _retry_hints,
     safe_provider_error_label,
 )
 from .media import AudioObject, ImageObject
@@ -48,26 +50,30 @@ DEFAULT_RETRY_COUNT = 2
 MAX_RETRY_DELAY = 30.0
 
 
-def _retry_after_seconds(error: Exception) -> Optional[float]:
-    retry_after = getattr(error, "retry_after", None)
-    if retry_after is None:
-        response = getattr(error, "response", None)
-        headers = getattr(response, "headers", None)
-        if headers is not None:
-            retry_after = headers.get("Retry-After")
-    if retry_after is None:
+def _retry_seconds(value: Any, *, milliseconds: bool = False) -> Optional[float]:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        seconds = float(retry_after)
-    except (TypeError, ValueError):
+        seconds = float(value)
+        if milliseconds:
+            seconds /= 1000
+    except (TypeError, ValueError, OverflowError):
+        if milliseconds:
+            return None
         try:
-            retry_at = parsedate_to_datetime(str(retry_after))
+            retry_at = parsedate_to_datetime(str(value))
             if retry_at.tzinfo is None:
                 retry_at = retry_at.replace(tzinfo=timezone.utc)
             seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return None
     return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def _retry_after_seconds(error: Exception) -> Optional[float]:
+    seconds, milliseconds = _retry_hints(error)
+    hints = (_retry_seconds(seconds), _retry_seconds(milliseconds, milliseconds=True))
+    return max((delay for delay in hints if delay is not None), default=None)
 
 
 def _retry_delay(error: Exception, attempts: int) -> float:
@@ -466,6 +472,8 @@ class BaseProvider:
         deadline = self._create_deadline(config)
         try:
             for attempt in range(validation_retries + 1):
+                if attempt:
+                    await before_redispatch()
                 response = await self._execute_with_retry_async(
                     self._send_request_async,
                     request_messages,
@@ -707,6 +715,8 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
+                if last_error is not None:
+                    await before_redispatch()
                 check_deadline(fallback_deadline)
                 try:
                     async with async_fallback_client(p) as client:
@@ -755,6 +765,8 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
+                if last_error is not None:
+                    await before_redispatch()
                 check_deadline(fallback_deadline)
                 emitted = False
                 try:
@@ -805,6 +817,8 @@ class BaseProvider:
             for provider, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
+                if last_error is not None:
+                    await before_redispatch()
                 check_deadline(fallback_deadline)
                 emitted = False
                 try:

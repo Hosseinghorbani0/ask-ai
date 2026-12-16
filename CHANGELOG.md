@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Respect millisecond retry hints across requests and streams. Use the longest valid server delay within the existing call deadline.
+- Deliver queued async cancellation before resending a schema, correcting invalid output or switching providers.
 - Complete short binary writes, reject stalled media streams and clean up temporary files when writing or launching a viewer fails.
 - Both JSON readers now reject repeated object keys and non-finite numbers. Previously a repeated key kept the last value. Use `response.raw` for custom decoding. Mixed-type `Literal` and enum choices generate a schema for each scalar type.
 - Limit prompt-based schema resends to explicit rejection of the native output feature. Unrelated parameter errors and invalid schema keywords no longer trigger extra requests.

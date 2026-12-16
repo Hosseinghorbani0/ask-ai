@@ -139,6 +139,8 @@ def wire(monkeypatch):
             state.requests.append((request.url.path, data))
             if state.replies:
                 status, headers, body = state.replies.pop(0)
+                if getattr(state, "on_reply", None) is not None:
+                    state.on_reply(status)
                 if isinstance(body, bytes):
                     return http.Response(status, headers=headers, content=body)
                 return http.Response(status, headers=headers, json=body)
@@ -712,6 +714,140 @@ def test_invalid_request_cannot_downgrade_native_schema(wire, asynchronous, kind
                     await provider.ask_async("hi", **options)
                 else:
                     provider.ask("hi", **options)
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", PROVIDERS)
+@pytest.mark.parametrize(
+    "operation", ["ask", "ask_async", "ask_stream", "ask_stream_async", "ask_stream_events", "ask_stream_events_async"]
+)
+def test_millisecond_retry_hint_cannot_cross_total_deadline(kind, operation, wire, monkeypatch):
+    from ask_ai import Error, ProviderTimeoutError
+
+    wire.kind = kind
+    wire.replies.append((429, {"retry-after-ms": "45000"}, {
+        "error": {"message": "limited", "code": 429, "status": "RESOURCE_EXHAUSTED"},
+    }))
+    delays = []
+    sleep = asyncio.sleep
+
+    async def record(delay):
+        if delay > 0:
+            delays.append(delay)
+        await sleep(0)
+
+    async def run():
+        async with client_for(kind) as ai:
+            result = getattr(ai, operation)("hello", retry=1, total_timeout=10)
+            if "stream" in operation:
+                items = [x async for x in result] if operation.endswith("_async") else list(result)
+                if "events" in operation:
+                    assert len(items) == 1 and isinstance(items[0], Error)
+                    raise items[0].error
+            elif operation.endswith("_async"):
+                await result
+
+    monkeypatch.setattr("ask_ai.base.time.sleep", delays.append)
+    monkeypatch.setattr("ask_ai.base.asyncio.sleep", record)
+    with pytest.raises(ProviderTimeoutError):
+        asyncio.run(run())
+    assert len(wire.requests) == 1
+    assert len(delays) == 1 and 0 < delays[0] <= 10
+
+
+@pytest.mark.parametrize("kind", PROVIDERS)
+@pytest.mark.parametrize("operation", ["ask_async", "ask_stream_async", "ask_stream_events_async"])
+def test_cancellation_during_server_backoff_never_replays(kind, operation, wire, monkeypatch):
+    wire.kind = kind
+    wire.replies.append((429, {"Retry-After": "90"}, {
+        "error": {"message": "limited", "code": 429, "status": "RESOURCE_EXHAUSTED"},
+    }))
+    sleep = asyncio.sleep
+
+    async def run():
+        entered, left = asyncio.Event(), asyncio.Event()
+
+        async def wait(delay):
+            if delay != 90:
+                await sleep(delay)
+                return
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                left.set()
+
+        monkeypatch.setattr("ask_ai.base.asyncio.sleep", wait)
+        async with client_for(kind) as ai, client_for(OpenAI) as backup:
+            async def consume():
+                result = getattr(ai, operation)("q", providers=[ai, backup], retry=1, total_timeout=180)
+                if "stream" in operation:
+                    return [item async for item in result]
+                return await result
+
+            task = asyncio.create_task(consume())
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+            finally:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert left.is_set()
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [OpenAI, Azure, Anthropic, Google, Groq])
+def test_cancel_on_native_schema_rejection_prevents_resend(kind, wire):
+    wire.kind = kind
+    wire.content = '{"value":1}'
+    wire.replies.append((400, {}, {"error": {"message": "JSON schema not supported", "code": 400}}))
+
+    async def run():
+        async with client_for(kind) as ai:
+            task = asyncio.create_task(ai.ask_async("q", response_model=Answer, retry=0, max_attempts=2))
+            wire.on_reply = lambda _: task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["validation", "direct", "routed", "chunks", "routed_chunks", "events"])
+def test_cancel_before_another_generation_does_not_reach_transport(mode, wire):
+    from ask_ai import Router
+
+    wire.content = '{"value":1}'
+    if mode == "validation":
+        wire.replies.append((200, {}, payload(OpenAI, False, "invalid")))
+    else:
+        wire.replies.append((503, {}, {"error": {"message": "unavailable"}}))
+
+    async def run():
+        async with client_for(OpenAI) as first, client_for(OpenAI) as second:
+            async def request():
+                target = first
+                options = dict(retry=0, max_attempts=2)
+                if mode == "validation":
+                    options.update(response_model=Answer, validation_retries=1)
+                elif mode.startswith("routed"):
+                    target = Router([first, second])
+                else:
+                    options.update(providers=[first, second])
+                if "chunks" in mode:
+                    return [s async for s in target.ask_stream_async("q", **options)]
+                if mode == "events":
+                    return [e async for e in target.ask_stream_events_async("q", **options)]
+                return await target.ask_async("q", **options)
+
+            task = asyncio.create_task(request())
+            wire.on_reply = lambda _: task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
     asyncio.run(run())
     assert len(wire.requests) == 1

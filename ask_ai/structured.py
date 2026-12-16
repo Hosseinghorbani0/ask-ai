@@ -8,6 +8,7 @@ from dataclasses import MISSING, fields, is_dataclass
 from typing import Any, Literal, Optional, get_args, get_origin, get_type_hints
 
 from ._budget import RequestBudget
+from ._dispatch import before_redispatch
 from ._json import loads
 from .exceptions import StructuredValidationError
 
@@ -277,6 +278,7 @@ async def call_with_schema_fallback_async(
     except Exception as error:
         if not is_unsupported_response_schema_error(error) or (budget is not None and not budget.available):
             raise
+    await before_redispatch()
     _prepare_fallback(budget, fallback_kwargs)
     return await call(**fallback_kwargs)
 
