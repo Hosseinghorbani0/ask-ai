@@ -290,7 +290,9 @@ with OpenAI() as client:
     print(session.ask("What is my name?").text)
 ```
 
-History is held in process memory and is not persisted. `max_messages` bounds retained messages by user/assistant pairs. Concurrent sync operations serialize separately from async operations; do not mix sync and async operations concurrently on one session.
+AskAI keeps history in memory. `max_messages` limits retained user/assistant pairs. Use one session per conversation and avoid mixing synchronous and asynchronous requests concurrently on the same session.
+
+On this branch, `session.clear()` removes stored messages immediately. Turns already running or waiting on a session lock can still return results to their callers, but cannot repopulate the cleared history. Clearing history does not cancel a provider request, erase remote data or retract earlier callbacks.
 
 Providers support `close()`/`aclose()` and synchronous/asynchronous context managers. Close clients when finished, especially in long-running services. A cached async client is bound to the first event loop that uses it; use a provider instance per loop.
 

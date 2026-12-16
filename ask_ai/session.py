@@ -2,7 +2,7 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncGenerator, Generator
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from typing import Any, Optional
 
 from .base import DEFAULT_RETRY_COUNT, Response
@@ -26,6 +26,9 @@ class ConversationSession:
         self.messages: list[dict[str, str]] = []
         self._sync_lock = threading.RLock()
         self._async_lock = asyncio.Lock()
+        # Never hold the history lock across provider I/O or a yield.
+        self._history_lock = threading.Lock()
+        self._generation = 0
 
     def _trim(self) -> None:
         if self.max_messages is None or self.max_messages <= 0:
@@ -35,8 +38,27 @@ class ConversationSession:
             del self.messages[:2]
 
     def clear(self) -> None:
-        with self._sync_lock:
+        """Forget history and prevent in-flight turns from restoring it.
+
+        Already started calls can still deliver their results to their callers.
+        """
+        with self._history_lock:
+            self._generation += 1
             self.messages.clear()
+
+    def _begin_turn(self) -> int:
+        # Capture before waiting for the per-mode lock, including queued calls.
+        with self._history_lock:
+            return self._generation
+
+    def _remember(self, generation: int, query: str, answer: str) -> None:
+        with self._history_lock:
+            if generation != self._generation:
+                return
+            self.messages.extend(
+                [{"role": "user", "content": query}, {"role": "assistant", "content": answer}]
+            )
+            self._trim()
 
     def _validate_options(self, kwargs: dict[str, Any], streaming: bool = False) -> None:
         if "providers" in kwargs or "fallback" in kwargs:
@@ -47,21 +69,26 @@ class ConversationSession:
             )
         kwargs.setdefault("strict_options", self.strict_options)
 
-    def _messages_for_request(self, query: str, config: Any) -> list[dict[str, str]]:
+    def _messages_for_request(
+        self, generation: int, query: str, config: AdvancedConfig
+    ) -> list[dict[str, str]]:
         request_messages = self.provider._prepare_messages(query, config)
-        if request_messages and request_messages[0]["role"] == "system":
-            return [request_messages[0], *self.messages, request_messages[-1]]
-        return [*self.messages, *request_messages]
+        with self._history_lock:
+            history = self.messages if generation == self._generation else []
+            if request_messages and request_messages[0]["role"] == "system":
+                return [request_messages[0], *history, request_messages[-1]]
+            return [*history, *request_messages]
 
     def ask(self, query: str, **kwargs: Any) -> Response:
+        generation = self._begin_turn()
         with self._sync_lock:
-            return self._ask_locked(query, kwargs)
+            return self._ask_locked(generation, query, kwargs)
 
-    def _ask_locked(self, query: str, kwargs: dict[str, Any]) -> Response:
+    def _ask_locked(self, generation: int, query: str, kwargs: dict[str, Any]) -> Response:
         self._validate_options(kwargs)
         started_at = time.perf_counter()
         config = self.provider._build_final_config(kwargs, defaults=self.defaults)
-        messages = self._messages_for_request(query, config)
+        messages = self._messages_for_request(generation, query, config)
         response = self.provider._execute_response(
             messages,
             config,
@@ -71,21 +98,19 @@ class ConversationSession:
             config.extra.get("validation_retries", 0),
             started_at,
         )
-        self.messages.extend(
-            [{"role": "user", "content": query}, {"role": "assistant", "content": response.text}]
-        )
-        self._trim()
+        self._remember(generation, query, response.text)
         return response
 
     async def ask_async(self, query: str, **kwargs: Any) -> Response:
+        generation = self._begin_turn()
         async with self._async_lock:
-            return await self._ask_async_locked(query, kwargs)
+            return await self._ask_async_locked(generation, query, kwargs)
 
-    async def _ask_async_locked(self, query: str, kwargs: dict[str, Any]) -> Response:
+    async def _ask_async_locked(self, generation: int, query: str, kwargs: dict[str, Any]) -> Response:
         self._validate_options(kwargs)
         started_at = time.perf_counter()
         config = self.provider._build_final_config(kwargs, defaults=self.defaults)
-        messages = self._messages_for_request(query, config)
+        messages = self._messages_for_request(generation, query, config)
         response = await self.provider._execute_response_async(
             messages,
             config,
@@ -95,44 +120,38 @@ class ConversationSession:
             config.extra.get("validation_retries", 0),
             started_at,
         )
-        self.messages.extend(
-            [{"role": "user", "content": query}, {"role": "assistant", "content": response.text}]
-        )
-        self._trim()
+        self._remember(generation, query, response.text)
         return response
 
     def ask_stream(self, query: str, **kwargs: Any) -> Generator[str, None, None]:
+        generation = self._begin_turn()
         with self._sync_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()
             config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
-            messages = self._messages_for_request(query, config)
+            messages = self._messages_for_request(generation, query, config)
             retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
-            for chunk in self.provider._iter_with_retry(
+            with closing(self.provider._iter_with_retry(
                 lambda: self.provider._send_request_stream(messages, config),
                 retry,
                 deadline=self.provider._create_deadline(config),
                 config=config,
-            ):
-                chunks.append(chunk)
-                yield chunk
-            self.messages.extend(
-                [{"role": "user", "content": query}, {"role": "assistant", "content": "".join(chunks)}]
-            )
-            self.provider._attach_metadata(
-                Response(text="".join(chunks)),
-                started_at,
-                config._retry_count,
-            )
-            self._trim()
+            )) as stream:
+                for chunk in stream:
+                    chunks.append(chunk)
+                    yield chunk
+            answer = "".join(chunks)
+            self._remember(generation, query, answer)
+            self.provider._attach_metadata(Response(text=answer), started_at, config._retry_count)
 
     async def ask_stream_async(self, query: str, **kwargs: Any) -> AsyncGenerator[str, None]:
+        generation = self._begin_turn()
         async with self._async_lock:
             self._validate_options(kwargs, streaming=True)
             started_at = time.perf_counter()
             config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
-            messages = self._messages_for_request(query, config)
+            messages = self._messages_for_request(generation, query, config)
             retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
             async with aclosing(self.provider._aiter_with_retry(
@@ -144,12 +163,6 @@ class ConversationSession:
                 async for chunk in stream:
                     chunks.append(chunk)
                     yield chunk
-            self.messages.extend(
-                [{"role": "user", "content": query}, {"role": "assistant", "content": "".join(chunks)}]
-            )
-            self.provider._attach_metadata(
-                Response(text="".join(chunks)),
-                started_at,
-                config._retry_count,
-            )
-            self._trim()
+            answer = "".join(chunks)
+            self._remember(generation, query, answer)
+            self.provider._attach_metadata(Response(text=answer), started_at, config._retry_count)

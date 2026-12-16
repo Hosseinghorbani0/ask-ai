@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import pytest
@@ -195,3 +196,86 @@ def test_session_async_stream_retries_before_first_chunk(monkeypatch):
 
     assert asyncio.run(collect()) == ["recovered"]
     assert attempts == 2
+
+
+def test_clearing_from_an_observer_does_not_restore_a_finished_turn():
+    provider = SessionProvider(api_key="offline")
+    chat = provider.session()
+    chat.ask("old")
+    previous_list = chat.messages
+    provider.use(Observability(on_event=lambda _: chat.clear()))
+    assert chat.ask("pending").text == "old|old|pending"
+    assert chat.messages is previous_list
+    assert chat.messages == []
+
+
+def test_clear_while_sync_stream_is_paused_discards_the_pending_pair():
+    chat = SessionProvider(api_key="offline").session()
+    chat.ask("old")
+    stream = chat.ask_stream("pending")
+    assert next(stream) == "old|old|pending"
+    chat.clear()
+    assert not list(stream)
+    assert chat.ask("new").text == "new"
+
+
+def test_clear_while_async_stream_is_paused_discards_the_pending_pair():
+    async def run():
+        chat = SessionProvider(api_key="offline").session()
+        await chat.ask_async("old")
+        stream = chat.ask_stream_async("pending")
+        assert await anext(stream) == "old|old|pending"
+        chat.clear()
+        assert not [chunk async for chunk in stream]
+        assert (await chat.ask_async("new")).text == "new"
+
+    asyncio.run(run())
+
+
+def test_clear_during_async_request_excludes_pending_and_queued_turns_from_future_history():
+    async def run():
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        class Slow(SessionProvider):
+            async def _send_request_async(self, messages, config, output_type=None):
+                if messages[-1]["content"] == "pending":
+                    started.set()
+                    await resume.wait()
+                return self._send_request(messages, config, output_type)
+
+        chat = Slow(api_key="offline").session()
+        await chat.ask_async("old")
+        pending = asyncio.create_task(chat.ask_async("pending"))
+        await started.wait()
+        queued = asyncio.create_task(chat.ask_async("queued"))
+        await asyncio.sleep(0)
+        chat.clear()
+        resume.set()
+        assert (await pending).text == "old|old|pending"
+        assert (await queued).text == "queued"
+        assert chat.messages == []
+        assert (await chat.ask_async("new")).text == "new"
+
+    asyncio.run(asyncio.wait_for(run(), timeout=3))
+
+
+def test_clearing_does_not_wait_for_sync_network_io():
+    started, resume = threading.Event(), threading.Event()
+
+    class WaitForClear(SessionProvider):
+        def _send_request(self, messages, config, output_type=None):
+            started.set()
+            assert resume.wait(timeout=4)
+            return Response("ok")
+
+    session = WaitForClear(api_key="offline").session()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        request = pool.submit(session.ask, "pending")
+        try:
+            assert started.wait(timeout=2)
+            pool.submit(session.clear).result(timeout=1)
+        finally:
+            resume.set()
+        assert request.result(timeout=2).text == "ok"
+    assert session.messages == []

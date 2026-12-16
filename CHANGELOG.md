@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prevent pending or queued turns from restoring conversation history after `session.clear()`. Clearing no longer waits on network I/O.
 - Compare declared capabilities without credentials or vendor packages via `ask-ai --list-providers` or `OpenAI.declared_capabilities`.
 - Defer vendor imports until client construction. Importing AskAI and inspecting the CLI work without loading installed SDKs.
 - Enforce async deadlines during generation and stream reads. Close owned fallback clients and streams on completion, early exit, failure and cancellation.
