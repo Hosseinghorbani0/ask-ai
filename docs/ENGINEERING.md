@@ -104,9 +104,15 @@ A controlled SDK reply arrived after 7 s of a 10 s total timeout. HTTPX still re
 
 A cancelled caller could leave the worker reading more chunks. Signal that worker and close its response at the next checkpoint. An already blocking read or DNS call may still finish late. A synthetic 403 also included the signed URL in the exception chain. Retain the status while suppressing transport text in the displayed traceback. This does not change third-party logging. See [download lifecycle tests](../tests/test_media_security.py).
 
+### Deadlines across session turns
+
+A request with a 20 ms budget still waited at a 1 s test cutoff behind a paused stream in all four session entry points. Make the deadline once on the private per-call budget, before queueing and message preparation. Limit the lock wait, check again on acquisition and release only a lock actually acquired. A stream starts on its first iteration. Keep synchronous and asynchronous turn locks separate. A blocking validator can run late, but its result must not reach history.
+
+The [session deadline tests](../tests/test_session_deadlines.py) also check the race where acquisition completes at the cutoff. In a separate ten-round local asyncio probe, 500 queued turns expired and 500 were cancelled. No queued request reached the provider. The next turn succeeded in each round.
+
 ### Continuation
 
-- Local CPython 3.13.5 passed 1,010 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
+- Local CPython 3.13.5 passed 1,029 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Measure whether queued session turns spend their total timeout while a prior turn holds the session lock. Check cancellation, streaming and history isolation before changing the locking code. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
+- Compare SDK behavior on an empty stream, an interrupted response after text, and an explicit completion with usage only. Start with the SSE fixtures in `tests/test_sdk_transport.py`. Check whether typed completion events distinguish these cases without replaying output. Some adapters omit explicit end markers, so verify each contract before changing behavior. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.

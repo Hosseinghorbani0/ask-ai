@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Include session queue time and message preparation in `total_timeout`. Discard structured results that finish validation after the deadline.
 - Carry the generation deadline through image downloads, stop cancelled workers between reads and keep signed URLs out of AskAI HTTP download errors.
 - Use WAV frame counts for duration. Exclude headers and padding, preserve short clips and leave uncertain values unknown.
 - Verify image headers before reporting dimensions. Read lossy, lossless and extended WebP dimensions without Pillow.

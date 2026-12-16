@@ -2,11 +2,20 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncGenerator, Generator
-from contextlib import aclosing, closing
-from typing import Any, Optional
+from contextlib import aclosing, asynccontextmanager, closing, contextmanager
+from typing import Any, NamedTuple, Optional
 
+from ._dispatch import await_before, check_deadline, remaining
 from .base import DEFAULT_RETRY_COUNT, Response
 from .config import AdvancedConfig
+from .exceptions import ProviderTimeoutError
+
+
+class _Turn(NamedTuple):
+    generation: int
+    started_at: float
+    config: AdvancedConfig
+    deadline: Optional[float]
 
 
 class ConversationSession:
@@ -46,10 +55,42 @@ class ConversationSession:
             self._generation += 1
             self.messages.clear()
 
-    def _begin_turn(self) -> int:
-        # Capture before waiting for the per-mode lock, including queued calls.
+    def _begin_turn(self, kwargs: dict[str, Any], *, streaming: bool = False) -> _Turn:
+        # Snapshot history generation and start the deadline before queuing.
         with self._history_lock:
-            return self._generation
+            generation = self._generation
+        started_at = time.perf_counter()
+        self._validate_options(kwargs, streaming=streaming)
+        config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=streaming)
+        return _Turn(generation, started_at, config, self.provider._create_deadline(config))
+
+    @contextmanager
+    def _sync_turn(self, deadline: Optional[float]) -> Generator[None, None, None]:
+        if deadline is None:
+            self._sync_lock.acquire()
+        elif not self._sync_lock.acquire(timeout=min(remaining(deadline), threading.TIMEOUT_MAX)):
+            raise ProviderTimeoutError("Total request deadline exceeded while waiting for the session.")
+        try:
+            check_deadline(deadline)
+            yield
+        finally:
+            self._sync_lock.release()
+
+    @asynccontextmanager
+    async def _async_turn(self, deadline: Optional[float]) -> AsyncGenerator[None, None]:
+        acquired = False
+
+        async def acquire() -> None:
+            nonlocal acquired
+            acquired = await self._async_lock.acquire()
+
+        try:
+            await await_before(acquire, deadline)
+            yield
+        finally:
+            # A late acquisition may have passed the lock to us just as time ran out.
+            if acquired:
+                self._async_lock.release()
 
     def _remember(self, generation: int, query: str, answer: str) -> None:
         with self._history_lock:
@@ -80,89 +121,75 @@ class ConversationSession:
             return [*history, *request_messages]
 
     def ask(self, query: str, **kwargs: Any) -> Response:
-        generation = self._begin_turn()
-        with self._sync_lock:
-            return self._ask_locked(generation, query, kwargs)
-
-    def _ask_locked(self, generation: int, query: str, kwargs: dict[str, Any]) -> Response:
-        self._validate_options(kwargs)
-        started_at = time.perf_counter()
-        config = self.provider._build_final_config(kwargs, defaults=self.defaults)
-        messages = self._messages_for_request(generation, query, config)
-        response = self.provider._execute_response(
-            messages,
-            config,
-            config.extra.get("output_type"),
-            config.extra.get("retry", DEFAULT_RETRY_COUNT),
-            config.extra.get("response_model"),
-            config.extra.get("validation_retries", 0),
-            started_at,
-        )
-        self._remember(generation, query, response.text)
-        return response
+        turn = self._begin_turn(kwargs)
+        config = turn.config
+        with self._sync_turn(turn.deadline):
+            messages = self._messages_for_request(turn.generation, query, config)
+            response = self.provider._execute_response(
+                messages,
+                config,
+                config.extra.get("output_type"),
+                config.extra.get("retry", DEFAULT_RETRY_COUNT),
+                config.extra.get("response_model"),
+                config.extra.get("validation_retries", 0),
+                turn.started_at,
+            )
+            self._remember(turn.generation, query, response.text)
+            return response
 
     async def ask_async(self, query: str, **kwargs: Any) -> Response:
-        generation = self._begin_turn()
-        async with self._async_lock:
-            return await self._ask_async_locked(generation, query, kwargs)
-
-    async def _ask_async_locked(self, generation: int, query: str, kwargs: dict[str, Any]) -> Response:
-        self._validate_options(kwargs)
-        started_at = time.perf_counter()
-        config = self.provider._build_final_config(kwargs, defaults=self.defaults)
-        messages = self._messages_for_request(generation, query, config)
-        response = await self.provider._execute_response_async(
-            messages,
-            config,
-            config.extra.get("output_type"),
-            config.extra.get("retry", DEFAULT_RETRY_COUNT),
-            config.extra.get("response_model"),
-            config.extra.get("validation_retries", 0),
-            started_at,
-        )
-        self._remember(generation, query, response.text)
-        return response
+        turn = self._begin_turn(kwargs)
+        config = turn.config
+        async with self._async_turn(turn.deadline):
+            messages = self._messages_for_request(turn.generation, query, config)
+            response = await self.provider._execute_response_async(
+                messages,
+                config,
+                config.extra.get("output_type"),
+                config.extra.get("retry", DEFAULT_RETRY_COUNT),
+                config.extra.get("response_model"),
+                config.extra.get("validation_retries", 0),
+                turn.started_at,
+            )
+            self._remember(turn.generation, query, response.text)
+            return response
 
     def ask_stream(self, query: str, **kwargs: Any) -> Generator[str, None, None]:
-        generation = self._begin_turn()
-        with self._sync_lock:
-            self._validate_options(kwargs, streaming=True)
-            started_at = time.perf_counter()
-            config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
-            messages = self._messages_for_request(generation, query, config)
+        turn = self._begin_turn(kwargs, streaming=True)
+        config = turn.config
+        with self._sync_turn(turn.deadline):
+            messages = self._messages_for_request(turn.generation, query, config)
             retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
             with closing(self.provider._iter_with_retry(
                 lambda: self.provider._send_request_stream(messages, config),
                 retry,
-                deadline=self.provider._create_deadline(config),
+                deadline=turn.deadline,
                 config=config,
             )) as stream:
                 for chunk in stream:
                     chunks.append(chunk)
                     yield chunk
             answer = "".join(chunks)
-            self._remember(generation, query, answer)
-            self.provider._attach_metadata(Response(text=answer), started_at, config._retry_count)
+            self._remember(turn.generation, query, answer)
+            self.provider._attach_metadata(Response(text=answer), turn.started_at, config._retry_count)
 
     async def ask_stream_async(self, query: str, **kwargs: Any) -> AsyncGenerator[str, None]:
-        generation = self._begin_turn()
-        async with self._async_lock:
-            self._validate_options(kwargs, streaming=True)
-            started_at = time.perf_counter()
-            config = self.provider._build_final_config(kwargs, defaults=self.defaults, streaming=True)
-            messages = self._messages_for_request(generation, query, config)
+        turn = self._begin_turn(kwargs, streaming=True)
+        config = turn.config
+        async with self._async_turn(turn.deadline):
+            messages = self._messages_for_request(turn.generation, query, config)
             retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
             async with aclosing(self.provider._aiter_with_retry(
                 lambda: self.provider._send_request_stream_async(messages, config),
                 retry,
-                deadline=self.provider._create_deadline(config),
+                deadline=turn.deadline,
                 config=config,
             )) as stream:
                 async for chunk in stream:
                     chunks.append(chunk)
                     yield chunk
             answer = "".join(chunks)
-            self._remember(generation, query, answer)
-            self.provider._attach_metadata(Response(text=answer), started_at, config._retry_count)
+            self._remember(turn.generation, query, answer)
+            self.provider._attach_metadata(Response(text=answer), turn.started_at, config._retry_count)

@@ -301,7 +301,9 @@ with OpenAI() as client:
     print(session.ask("What is my name?").text)
 ```
 
-AskAI keeps history in memory. `max_messages` limits retained user/assistant pairs. Use one session per conversation and avoid mixing synchronous and asynchronous requests concurrently on the same session.
+AskAI keeps history in memory. `max_messages` counts individual messages and retains only complete user/assistant pairs. For example, `max_messages=20` keeps up to 10 turns. Use one session per conversation and avoid mixing synchronous and asynchronous requests concurrently on the same session.
+
+On the development branch, `session.ask_async("Next", total_timeout=5)` spends those five seconds across the queue, message preparation, generation and local validation. The same rule applies to synchronous calls and streams. A stream starts its clock when iteration begins. If a queued turn expires, AskAI raises `ProviderTimeoutError` without sending the request or adding it to history. Close paused streams to release their turn.
 
 On this branch, `session.clear()` removes stored messages immediately. Turns already running or waiting on a session lock can still return results to their callers, but cannot repopulate the cleared history. Clearing history does not cancel a provider request, erase remote data or retract earlier callbacks.
 

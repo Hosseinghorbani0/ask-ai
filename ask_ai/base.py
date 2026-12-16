@@ -446,10 +446,12 @@ class BaseProvider:
                 try:
                     response.parsed
                 except StructuredValidationError as error:
+                    check_deadline(deadline)
                     if attempt == validation_retries or not self._can_attempt(config):
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
+                    check_deadline(deadline)
                     return self._attach_metadata(response, started_at, config._retry_count)
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
@@ -495,10 +497,12 @@ class BaseProvider:
                 try:
                     response.parsed
                 except StructuredValidationError as error:
+                    check_deadline(deadline)
                     if attempt == validation_retries or not self._can_attempt(config):
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
+                    check_deadline(deadline)
                     return self._attach_metadata(response, started_at, config._retry_count)
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
@@ -566,6 +570,7 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        started_at = time.perf_counter()
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         output_type = final_config.extra.get('output_type')
@@ -573,7 +578,6 @@ class BaseProvider:
         response_model = final_config.extra.get('response_model')
         validation_retries = final_config.extra.get("validation_retries", 0)
 
-        started_at = time.perf_counter()
         return self._execute_response(
             messages, final_config, output_type, retry,
             response_model, validation_retries, started_at,
@@ -736,6 +740,7 @@ class BaseProvider:
                     )
             raise ProviderError(f"All fallback providers failed: {errors}") from last_error
 
+        started_at = time.perf_counter()
         final_config = self._build_final_config(kwargs)
         messages = self._prepare_messages(query, final_config)
         output_type = final_config.extra.get('output_type')
@@ -743,7 +748,6 @@ class BaseProvider:
         response_model = final_config.extra.get('response_model')
         validation_retries = final_config.extra.get("validation_retries", 0)
 
-        started_at = time.perf_counter()
         return await self._execute_response_async(
             messages, final_config, output_type, retry,
             response_model, validation_retries, started_at,
@@ -944,11 +948,15 @@ class BaseProvider:
             if not math.isfinite(total_timeout) or total_timeout <= 0:
                 raise ValueError("total_timeout must be a finite positive number.")
             final_config.extra["total_timeout"] = total_timeout
+            # Start once per call before waiting for a session or preparing a schema.
+            final_config._budget.deadline = time.monotonic() + total_timeout
 
         return final_config
 
     @staticmethod
     def _create_deadline(config: AdvancedConfig) -> Optional[float]:
+        if config._budget is not None and config._budget.deadline is not None:
+            return config._budget.deadline
         total_timeout = config.extra.get("total_timeout")
         if total_timeout is None:
             return None
