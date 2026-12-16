@@ -212,7 +212,7 @@ with OpenAI() as client:
     print(response.parsed.title)
 ```
 
-Provider-side structured-output support differs. Validation is performed locally, and unsupported or invalid output raises a structured validation error rather than guaranteeing a provider-specific strict schema mode. All streaming methods reject `response_model` and `validation_retries` before dispatch. Fixed tuples and optional fields whose omission differs from null use prompt-based schemas. External JSON Schema references are rejected.
+AskAI validates structured responses locally. An explicit HTTP 400 or 422 rejection of native structured output can trigger one resend using the schema in the prompt, when the attempt budget permits. Ambiguous errors, unrelated parameters and unsupported schema keywords do not authorize this downgrade. Use `max_attempts=1` to prevent a resend. All streaming methods reject `response_model` and `validation_retries` before dispatch. Fixed tuples and optional fields whose omission differs from null use prompt-based schemas. External JSON Schema references are rejected.
 
 ## Streaming and asynchronous use
 

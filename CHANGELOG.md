@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Limit prompt-based schema resends to explicit rejection of the native output feature. Unrelated parameter errors and invalid schema keywords no longer trigger extra requests.
 - Prevent pending or queued turns from restoring conversation history after `session.clear()`. Clearing no longer waits on network I/O.
 - Compare declared capabilities without credentials or vendor packages via `ask-ai --list-providers` or `OpenAI.declared_capabilities`.
 - Defer vendor imports until client construction. Importing AskAI and inspecting the CLI work without loading installed SDKs.

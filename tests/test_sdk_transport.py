@@ -689,3 +689,29 @@ def test_schema_fallback_success_over_http(wire, kind, asynchronous):
     elif kind is Anthropic:
         field = "output_config"
     assert field in bodies[0] and field not in bodies[1]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("kind", [OpenAI, Google, Groq, Anthropic])
+@pytest.mark.parametrize("reason", [
+    "Unsupported parameter: temperature. A JSON schema was supplied.",
+    "Invalid JSON schema: unsupported keyword minLength.",
+])
+def test_invalid_request_cannot_downgrade_native_schema(wire, asynchronous, kind, reason):
+    from ask_ai import ProviderError
+
+    wire.kind = kind
+    wire.content = '{"value":5}'
+    wire.replies.append((400, {}, {"error": {"message": reason, "code": 400}}))
+
+    async def run():
+        async with client_for(kind) as provider:
+            options = dict(response_model=Answer, retry=0, max_attempts=2)
+            with pytest.raises(ProviderError):
+                if asynchronous:
+                    await provider.ask_async("hi", **options)
+                else:
+                    provider.ask("hi", **options)
+
+    asyncio.run(run())
+    assert len(wire.requests) == 1

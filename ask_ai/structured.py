@@ -1,5 +1,6 @@
 import enum
 import json
+import re
 import types
 import typing
 from copy import deepcopy
@@ -192,8 +193,24 @@ def structured_output_name(model_class: Any) -> str:
     return name[:64] or "response"
 
 
+# Match the rejected feature itself. A schema keyword error or an unrelated
+# unsupported option must never authorize a second provider request.
+_SCHEMA_FEATURE = (
+    r"(?:response[ _]?format(?:\.type)?|response[ _]?(?:json[ _]?)?schema|"
+    r"json[ _]?schema|output[ _]?config(?:\.format)?|structured[ _]?outputs?)"
+)
+_SCHEMA_REJECTION = re.compile(
+    rf"(?:(?<![\w.]){_SCHEMA_FEATURE}(?: (?:parameter|option|format))? "
+    r"(?:(?:is |are )?(?:unsupported|not supported)|isnt supported)"
+    r"|\b(?:unsupported|does not support|doesnt support|no support for) "
+    rf"(?:(?:parameter|option|value for):? )?(?:the )?{_SCHEMA_FEATURE})"
+    # Exclude nested field paths and phrases like "unsupported JSON schema keyword".
+    r"(?=$|[!,;]|\.(?!\w)| (?:in|on|with|by|for|when|yet|at)\b)"
+)
+
+
 def is_unsupported_response_schema_error(error: Exception) -> bool:
-    """Only allow explicit schema-support errors from client request status codes."""
+    """Allow prompt fallback only for explicit rejections of native output support."""
     status_code = getattr(error, "status_code", None)
     if status_code is None:
         status_code = getattr(getattr(error, "response", None), "status_code", None)
@@ -202,28 +219,24 @@ def is_unsupported_response_schema_error(error: Exception) -> bool:
     if status_code not in (400, 422):
         return False
 
-    message = str(error).casefold().replace("-", "_")
-    unsupported = (
-        "unsupported",
-        "not supported",
-        "does not support",
-        "isn't supported",
-        "is not supported",
-    )
-    mentions_schema = any(
-        token in message
-        for token in (
-            "response_format",
-            "response format",
-            "json_schema",
-            "json schema",
-            "output_config",
-            "structured output",
-            "structured_output",
-            "schema",
-        )
-    )
-    return mentions_schema and any(token in message for token in unsupported)
+    # Some SDKs expose the inner error, others return the entire response.
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    details = body if isinstance(body, dict) else {}
+    param = details.get("param") or getattr(error, "param", None)
+    if param:
+        if not isinstance(param, str) or not re.fullmatch(_SCHEMA_FEATURE, param.casefold()):
+            return False
+        if details.get("code") in ("unsupported_parameter", "unsupported_value"):
+            return True
+
+    message = details.get("message") or getattr(error, "message", None) or str(error)
+    if not isinstance(message, str):
+        return False
+    normalized = re.sub(r"""['"`’]""", "", message.casefold().replace("-", "_"))
+    normalized = " ".join(normalized.split())
+    return _SCHEMA_REJECTION.search(normalized) is not None
 
 
 def _prepare_fallback(budget: Optional[RequestBudget], kwargs: dict[str, Any]) -> None:

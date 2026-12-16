@@ -66,9 +66,15 @@ With the same import probe as above, the development checkout after this change 
 
 A blocked offline call followed by `session.clear()` restored two messages when the response arrived. Five [session regressions](../tests/test_session.py) reproduced this across callbacks, queued async calls, paused streams and a blocking sync call. Each turn now captures a generation before waiting on its per-mode lock. A short history lock makes snapshots, clears and conditional pair insertion atomic. Never hold the history lock across I/O, a callback, an await or a yield. Clearing history does not cancel generation. A coroutine or generator first run after the clear begins a new turn.
 
+### Schema negotiation
+
+The old text matcher paired any mention of schema with any unsupported option. A mocked HTTP rejection of temperature or a schema keyword caused a second generation without the native schema. Tests now exercise both failures across four SDK families in sync and async modes. Prefer the provider's explicit error parameter and inner error message. Decline ambiguous downgrades. Retain the existing positive rejection cases, local validation and shared dispatch budget.
+
+A separate [nested fallback probe](../tests/test_schema_negotiation.py) verified that the failed provider sees its own invalid output for validation feedback and the next receives only the original request. This was already correct and is now regression tested.
+
 ### Continuation
 
 - Local CPython 3.13.5 passed 740 tests with 86% statement coverage, Ruff and mypy with untyped bodies checked. One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Next investigate whether structured validation feedback can expose the model's previous output to unintended recipients on a nested fallback, and whether schema negotiation ever repeats a call on a non-schema failure. Use synthetic messages and mock HTTP transports. Also review media file handling, where tests exercise a smaller share of the code. Prioritize reproducible user impact over increasing coverage alone.
+- Review numeric and duplicate-key handling in structured output. Also review media file handling, where tests exercise a smaller share of the code. Prioritize reproducible user impact over increasing coverage alone.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.
