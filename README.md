@@ -246,6 +246,27 @@ asyncio.run(main())
 
 Typed stream events include `TextDelta`, `UsageUpdate`, `Completed`, and `Error`. `ToolCall` is exported as an event type, but current provider adapters do not emit tool-call events. Use `ask_stream_events` or `ask_stream_events_async` when event objects are preferable to text chunks. Catch cancellation and provider exceptions in the calling application as appropriate.
 
+### Checking why a response ended
+
+On the development branch, use `response.finish_reason` after `ask` or `ask_async`. Typed streams expose the same field on `event.response` when you receive `Completed`. The value is the provider's original string. A token limit may appear as `length`, `max_tokens` or `MAX_TOKENS`. A missing reason stays `None`, even if the SDK ended without raising an error.
+
+```python
+from ask_ai import Completed, Error, OpenAI
+
+with OpenAI() as client:
+    for event in client.ask_stream_events("Explain a solar eclipse in one sentence."):
+        if isinstance(event, Error):
+            raise event.error
+        if isinstance(event, Completed):
+            reason = event.response.finish_reason
+            if reason == "stop":
+                print(event.response.text)
+            else:
+                print("Review the response before using it.", reason)
+```
+
+`Completed` reports the end of iteration. A provider can return partial text, or an SDK can stop reading without reporting a reason. Check the reason and validate content before relying on it. AskAI does not repeat a request just because the reason is missing or indicates a token limit.
+
 ## Media generation and secure downloads
 
 Text requests never execute media tools. For OpenAI and Azure, pass both `output_type="image"` or `"audio"` and `media_model` with a supported model or deployment. OpenRouter supports explicit image models. Its default text model cannot generate images. Model availability depends on the account and endpoint. Vision input is unsupported. Set `IMAGE_MODEL` to an image model available to your account before running this example.

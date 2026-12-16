@@ -5,7 +5,7 @@ from typing import Optional
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
-from ..events import TextDelta, UsageUpdate
+from ..events import TextDelta, UsageUpdate, _FinishReason
 from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_ANTHROPIC_MODEL
 from ..observability import usage_from_fields
@@ -14,7 +14,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
-from ._sdk import anthropic_sdk
+from ._sdk import anthropic_sdk, finish_reason
 
 logger = logging.getLogger("ask_ai")
 
@@ -130,6 +130,7 @@ class AnthropicProvider(BaseProvider):
 
             return Response(
                 text=text_content,
+                finish_reason=finish_reason(response),
                 usage=usage_from_fields(
                     getattr(response, "usage", None), "input_tokens", "output_tokens"
                 ),
@@ -152,13 +153,17 @@ class AnthropicProvider(BaseProvider):
             with self.client.messages.stream(**kwargs) as stream:
                 for index, text in enumerate(stream.text_stream):
                     yield TextDelta(text=text, index=index)
+                message = stream.get_final_message()
                 usage = usage_from_fields(
-                    getattr(stream.get_final_message(), "usage", None),
+                    getattr(message, "usage", None),
                     "input_tokens",
                     "output_tokens",
                 )
                 if usage is not None:
                     yield UsageUpdate(**usage.__dict__)
+            reason = finish_reason(message)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "streaming") from e
 
@@ -187,6 +192,7 @@ class AnthropicProvider(BaseProvider):
 
             return Response(
                 text=text_content,
+                finish_reason=finish_reason(response),
                 usage=usage_from_fields(
                     getattr(response, "usage", None), "input_tokens", "output_tokens"
                 ),
@@ -220,5 +226,8 @@ class AnthropicProvider(BaseProvider):
                 )
                 if usage is not None:
                     yield UsageUpdate(**usage.__dict__)
+            reason = finish_reason(message)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "streaming") from e

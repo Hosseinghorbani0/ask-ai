@@ -28,6 +28,7 @@ if TYPE_CHECKING:
                     assert_type(event, StreamEvent)
                     if isinstance(event, Completed):
                         assert_type(event.response, Response)
+                        assert_type(event.response.finish_reason, str | None)
                         if event.response.metadata is not None:
                             assert_type(event.response.metadata, ResponseMetadata)
 

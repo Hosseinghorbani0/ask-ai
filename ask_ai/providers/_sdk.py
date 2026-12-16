@@ -1,8 +1,17 @@
 """Keep optional dependencies behind client construction, including when all extras are installed."""
 
 from types import ModuleType
+from typing import Any, Optional
 
 from ..exceptions import ProviderError
+
+
+def finish_reason(result: Any) -> Optional[str]:
+    """Return the native reason for the first choice, including string-valued SDK enums."""
+    choices = getattr(result, "choices", None) or getattr(result, "candidates", None)
+    reason = getattr(choices[0], "finish_reason", None) if choices else getattr(result, "stop_reason", None)
+    value = getattr(reason, "value", reason)
+    return value if isinstance(value, str) and value else None
 
 
 def _unavailable(extra: str) -> ProviderError:

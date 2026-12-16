@@ -5,7 +5,7 @@ from typing import Optional
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
-from ..events import TextDelta, UsageUpdate
+from ..events import TextDelta, UsageUpdate, _FinishReason
 from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_GROQ_MODEL
 from ..observability import usage_from_fields
@@ -15,7 +15,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
-from ._sdk import groq_sdk
+from ._sdk import finish_reason, groq_sdk
 
 logger = logging.getLogger("ask_ai")
 
@@ -106,6 +106,7 @@ class GroqProvider(BaseProvider):
                 response = self.client.chat.completions.create(**kwargs)
             return Response(
                 text=response.choices[0].message.content or "",
+                finish_reason=finish_reason(response),
                 usage=usage_from_fields(
                     getattr(response, "usage", None),
                     "prompt_tokens",
@@ -139,8 +140,10 @@ class GroqProvider(BaseProvider):
             kwargs["stream"] = True
             stream = self.client.chat.completions.create(**kwargs)
             index = 0
+            reason = None
             try:
                 for chunk in stream:
+                    reason = finish_reason(chunk) or reason
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
@@ -156,6 +159,8 @@ class GroqProvider(BaseProvider):
                 close = getattr(stream, "close", None)
                 if callable(close):
                     close()
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e
 
@@ -181,6 +186,7 @@ class GroqProvider(BaseProvider):
                 response = await self.async_client.chat.completions.create(**kwargs)
             return Response(
                 text=response.choices[0].message.content or "",
+                finish_reason=finish_reason(response),
                 usage=usage_from_fields(
                     getattr(response, "usage", None),
                     "prompt_tokens",
@@ -214,8 +220,10 @@ class GroqProvider(BaseProvider):
             kwargs["stream"] = True
             stream = await self.async_client.chat.completions.create(**kwargs)
             index = 0
+            reason = None
             try:
                 async for chunk in stream:
+                    reason = finish_reason(chunk) or reason
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
@@ -229,5 +237,7 @@ class GroqProvider(BaseProvider):
                         yield UsageUpdate(**usage.__dict__)
             finally:
                 await close_async_resource(stream)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e

@@ -6,7 +6,7 @@ from .._dispatch import before_redispatch
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
-from ..events import TextDelta, UsageUpdate
+from ..events import TextDelta, UsageUpdate, _FinishReason
 from ..exceptions import APIKeyError, MediaSecurityError, ProviderError, map_provider_exception
 from ..media import AudioObject, ImageObject
 from ..model_defaults import DEFAULT_OPENAI_MODEL
@@ -17,7 +17,7 @@ from ..structured import (
     strict_json_schema,
     structured_output_name,
 )
-from ._sdk import openai_sdk
+from ._sdk import finish_reason, openai_sdk
 
 
 class OpenAIProvider(BaseProvider):
@@ -120,8 +120,10 @@ class OpenAIProvider(BaseProvider):
             kwargs["stream_options"] = {"include_usage": True}
             stream = self.client.chat.completions.create(**kwargs)
             index = 0
+            reason = None
             try:
                 for chunk in stream:
+                    reason = finish_reason(chunk) or reason
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
@@ -137,6 +139,8 @@ class OpenAIProvider(BaseProvider):
                 close = getattr(stream, "close", None)
                 if callable(close):
                     close()
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
 
@@ -195,8 +199,10 @@ class OpenAIProvider(BaseProvider):
             kwargs["stream_options"] = {"include_usage": True}
             stream = await self.async_client.chat.completions.create(**kwargs)
             index = 0
+            reason = None
             try:
                 async for chunk in stream:
+                    reason = finish_reason(chunk) or reason
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield TextDelta(text=chunk.choices[0].delta.content, index=index)
                         index += 1
@@ -210,6 +216,8 @@ class OpenAIProvider(BaseProvider):
                         yield UsageUpdate(**usage.__dict__)
             finally:
                 await close_async_resource(stream)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
 
@@ -252,7 +260,7 @@ class OpenAIProvider(BaseProvider):
 
     def _process_chat_response(self, response, messages, config) -> Response:
         # Never run unsolicited tool calls, even if a gateway returns them.
-        return Response(text=response.choices[0].message.content or "")
+        return Response(text=response.choices[0].message.content or "", finish_reason=finish_reason(response))
 
     def _validate_media_config(self, config: AdvancedConfig) -> None:
         model = config.extra.get("media_model")

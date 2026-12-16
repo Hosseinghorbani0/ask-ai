@@ -1,0 +1,114 @@
+"""Real SDK parsing with controlled responses. No paid calls."""
+
+import asyncio
+import json
+
+import pytest
+
+from ask_ai import Anthropic, Completed, Google, Groq, OpenAI, TextDelta, UsageUpdate
+from tests.test_sdk_transport import PROVIDERS, client_for, payload, sse
+from tests.test_sdk_transport import wire as wire
+
+
+def reply(kind, streaming, reason):
+    body = payload(kind, streaming, "AB")
+    if not streaming:
+        if kind is Google:
+            body["candidates"][0]["finishReason"] = reason
+        elif kind is Anthropic:
+            body["stop_reason"] = reason
+        else:
+            body["choices"][0]["finish_reason"] = reason
+        return 200, {}, body
+
+    if kind is Google:
+        chunk = json.loads(body[-1].removeprefix(b"data: "))
+        chunk["candidates"][0]["finishReason"] = reason
+        body[-1] = sse(chunk)
+    elif kind is Anthropic:
+        body[-2] = body[-2].replace(b'"end_turn"', json.dumps(reason).encode())
+    else:
+        # Follow the finishing choice with a separate usage frame when present.
+        index = -2 if kind is Groq else -3
+        chunk = json.loads(body[index].removeprefix(b"data: "))
+        chunk["choices"][0]["finish_reason"] = reason
+        body[index] = sse(chunk)
+    return 200, {"Content-Type": "text/event-stream"}, b"".join(body)
+
+
+@pytest.mark.parametrize("kind", PROVIDERS)
+@pytest.mark.parametrize("operation", ["ask", "ask_async", "ask_stream_events", "ask_stream_events_async"])
+@pytest.mark.parametrize("limited", [True, False])
+def test_finish_reason_is_native_and_does_not_cause_replay(kind, operation, limited, wire):
+    normal, limit = {Google: ("STOP", "MAX_TOKENS"), Anthropic: ("end_turn", "max_tokens")}.get(
+        kind, ("stop", "length")
+    )
+    expected = limit if limited else normal
+    streaming = "stream" in operation
+    wire.kind = kind
+    wire.replies.append(reply(kind, streaming, expected))
+
+    async def run():
+        async with client_for(kind) as ai:
+            result = getattr(ai, operation)("sample", retry=1)
+            if not streaming:
+                return await result if operation.endswith("_async") else result
+            events = [e async for e in result] if operation.endswith("_async") else list(result)
+            assert [e.text for e in events if isinstance(e, TextDelta)] == ["A", "B"]
+            assert isinstance(events[-1], Completed)
+            assert all(isinstance(e, (TextDelta, UsageUpdate)) for e in events[:-1])
+            return events[-1].response
+
+    response = asyncio.run(run())
+    assert response.text == "AB"
+    assert response.finish_reason == expected
+    assert type(response.finish_reason) is str
+    assert response.usage.total_tokens == 5
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", ["empty", "partial", "invalid_tail", "usage_only"])
+def test_stream_without_provider_reason_remains_unknown(case, asynchronous, wire):
+    frames = payload(OpenAI, True, "")
+    body = {
+        "empty": b"",
+        "partial": frames[0],
+        "invalid_tail": frames[0] + b'data: {"id":',
+        "usage_only": frames[-2] + frames[-1],
+    }[case]
+    wire.replies.append((200, {"Content-Type": "text/event-stream"}, body))
+
+    async def run():
+        async with client_for(OpenAI) as ai:
+            if asynchronous:
+                return [e async for e in ai.ask_stream_events_async("test", retry=1)]
+            return list(ai.ask_stream_events("test", retry=1))
+
+    events = asyncio.run(run())
+    assert isinstance(events[-1], Completed)
+    assert events[-1].response.text == ("A" if case in ("partial", "invalid_tail") else "")
+    assert events[-1].response.finish_reason is None
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_error_after_text_cannot_become_completion_or_trigger_fallback(asynchronous, wire):
+    from ask_ai import Error
+
+    first = payload(OpenAI, True, "")[0]
+    failure = sse({"error": {"message": "service unavailable", "type": "server_error", "code": 503}})
+    wire.replies.append((200, {"Content-Type": "text/event-stream"}, first + failure))
+
+    async def run():
+        async with client_for(OpenAI) as ai, client_for(Groq) as backup:
+            opts = dict(providers=[ai, backup], retry=1)
+            if asynchronous:
+                return [e async for e in ai.ask_stream_events_async("test", **opts)]
+            return list(ai.ask_stream_events("test", **opts))
+
+    events = asyncio.run(run())
+    assert len(events) == 2
+    assert isinstance(events[0], TextDelta) and events[0].text == "A"
+    assert isinstance(events[-1], Error) and events[-1].emitted_chunks == 1
+    assert len(wire.requests) == 1

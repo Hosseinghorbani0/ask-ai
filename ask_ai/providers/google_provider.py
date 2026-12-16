@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional, Union
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
-from ..events import TextDelta, UsageUpdate
+from ..events import TextDelta, UsageUpdate, _FinishReason
 from ..exceptions import APIKeyError, MediaTypeNotSupportedError, map_provider_exception
 from ..model_defaults import DEFAULT_GOOGLE_MODEL
 from ..observability import usage_from_fields
@@ -17,7 +17,7 @@ from ..structured import (
     call_with_schema_fallback_async,
     strict_json_schema,
 )
-from ._sdk import google_sdk
+from ._sdk import finish_reason, google_sdk
 
 if TYPE_CHECKING:
     import httpx
@@ -207,7 +207,7 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = self.client.models.generate_content(**request)
-            return Response(text=response.text or "", usage=self._usage(response))
+            return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
 
@@ -246,14 +246,18 @@ class GoogleProvider(BaseProvider):
                 return
 
             index = 0
+            reason = None
             with closing(self._sync_chunks(request)) as chunks:
                 for chunk in chunks:
+                    reason = finish_reason(chunk) or reason
                     if chunk.text:
                         yield TextDelta(text=chunk.text, index=index)
                         index += 1
                     usage = self._usage(chunk)
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e
 
@@ -290,7 +294,7 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = await self.client.aio.models.generate_content(**request)
-            return Response(text=response.text or "", usage=self._usage(response))
+            return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
         except Exception as e:
             raise map_provider_exception(e, "Google", "API") from e
 
@@ -334,13 +338,17 @@ class GoogleProvider(BaseProvider):
                 return
 
             index = 0
+            reason = None
             async with aclosing(self._async_chunks(request)) as chunks:
                 async for chunk in chunks:
+                    reason = finish_reason(chunk) or reason
                     if chunk.text:
                         yield TextDelta(text=chunk.text, index=index)
                         index += 1
                     usage = self._usage(chunk)
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
+            if reason is not None:
+                yield _FinishReason(reason)
         except Exception as e:
             raise map_provider_exception(e, "Google", "streaming") from e

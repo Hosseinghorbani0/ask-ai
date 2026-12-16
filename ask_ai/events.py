@@ -25,6 +25,12 @@ class UsageUpdate:
 
 
 @dataclass(frozen=True)
+class _FinishReason:
+    """Internal end-of-stream metadata, consumed before any public Completed event."""
+    value: str
+
+
+@dataclass(frozen=True)
 class Completed(Generic[_ResponseT]):
     response: _ResponseT
     usage: Optional[UsageUpdate] = None

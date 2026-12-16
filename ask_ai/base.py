@@ -30,7 +30,7 @@ from ._dispatch import (
 from ._json import JSONValue as JSONValue
 from .capabilities import Capabilities
 from .config import CONFIG_OPTION_NAMES, AdvancedConfig, expand_options, validate_option_names
-from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate
+from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate, _FinishReason
 from .exceptions import (
     MediaTypeNotSupportedError,
     ProviderError,
@@ -95,6 +95,7 @@ class Response:
         response_model: Any = None,
         metadata: Optional[ResponseMetadata] = None,
         usage: Optional[Usage] = None,
+        finish_reason: Optional[str] = None,
         **kwargs,
     ):
         self._raw_text = text
@@ -102,6 +103,7 @@ class Response:
         self.response_model = response_model
         self.metadata = metadata
         self.usage = usage
+        self.finish_reason = finish_reason
         self._kwargs = kwargs
 
     @property
@@ -178,8 +180,12 @@ class _StreamSummary:
         self.text: list[str] = []
         self.usage: Optional[UsageUpdate] = None
         self.terminal: Optional[Union[Completed[Response], Error]] = None
+        self.finish_reason: Optional[str] = None
 
-    def record(self, event: StreamEvent) -> bool:
+    def record(self, event: Union[StreamEvent, _FinishReason]) -> bool:
+        if isinstance(event, _FinishReason):
+            self.finish_reason = event.value
+            return True
         if isinstance(event, (Completed, Error)):
             self.terminal = event
             return True
@@ -387,7 +393,7 @@ class BaseProvider:
             return end
         response = end.response if end is not None else None
         if response is None:
-            response = Response(text="".join(summary.text))
+            response = Response(text="".join(summary.text), finish_reason=summary.finish_reason)
         usage = end.usage if end is not None and end.usage is not None else summary.usage
         if usage is not None:
             response.usage = usage_from_fields(usage, "input_tokens", "output_tokens", "total_tokens")
