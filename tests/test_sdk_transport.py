@@ -101,7 +101,12 @@ def wire(monkeypatch):
         monkeypatch.delenv(variable.lower(), raising=False)
     state = SimpleNamespace(requests=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI)
 
-    def reject_network(*args, **kwargs):
+    original_connect = socket.socket.connect
+
+    def reject_network(sock, address):
+        # Windows implements asyncio's internal socketpair using loopback TCP.
+        if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+            return original_connect(sock, address)
         pytest.fail("Unexpected external network request")
 
     monkeypatch.setattr(socket.socket, "connect", reject_network)
