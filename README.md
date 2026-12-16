@@ -11,6 +11,8 @@ AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, A
 
 [English](README.md) · [العربية](docs/README_ar.md) · [فارسی](docs/README_fa.md) · [Español](docs/README_es.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [Türkçe](docs/README_tr.md) · [中文](docs/README_zh.md)
 
+This branch includes [unreleased changes](CHANGELOG.md#unreleased) to SDK loading, fallback cleanup, async deadlines and typed stream metadata. For the published package, see the [0.7.0 documentation](https://github.com/Hosseinghorbani0/ask-ai/tree/v0.7.0).
+
 ## Quick start
 
 Install the OpenAI integration on Python 3.10+ and set `OPENAI_API_KEY` in your environment.
@@ -306,7 +308,24 @@ with OpenAI() as client:
     print(response.metadata)
 ```
 
-Avoid putting prompts, personal data, or credentials into your own telemetry handlers. Hook exceptions are isolated from the request path.
+On this branch, `ask_stream_events` and `ask_stream_events_async` return a final `Completed` or `Error` after dispatch. Use `Completed.response.metadata` for timing, dispatched network retries, and normalized usage. The last provider usage update is a snapshot. Adding every update can overcount tokens. Interrupted streams may have no usage data.
+
+```python
+from ask_ai import Completed, Error, OpenAI, TextDelta
+
+with OpenAI() as client:
+    for event in client.ask_stream_events("Name a planet.", max_attempts=1):
+        if isinstance(event, TextDelta):
+            print(event.text, end="")
+        elif isinstance(event, Completed):
+            print(event.response.usage)
+        elif isinstance(event, Error):
+            raise event.error
+```
+
+Pricing uses input and output rates per million tokens keyed by model. Both rates and both token counts are required. Unknown prices or counts leave `estimated_cost` as `None`. The estimate covers the reported generation only. It excludes prior attempts and any special provider pricing.
+
+Typed stream hooks receive completion metadata or a failure category. They omit text, tool arguments and exception messages. Stopping early does not emit a completion. Direct text streams yield chunks without accumulating a response for telemetry. Ordinary calls and session completion hooks can include a full `response`. Log only the fields you need. Hook exceptions are isolated from the request path.
 
 ## Architecture
 

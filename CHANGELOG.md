@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Defer vendor imports until client construction. Importing AskAI and inspecting the CLI work without loading installed SDKs.
+- Enforce async deadlines during generation and stream reads. Close owned fallback clients and streams on completion, early exit, failure and cancellation.
+- Count dispatched network retries per request. Prevent context growth when short-lived clients are repeatedly created.
+- Expose `StreamEvent` and typed completion responses. Preserve provider types through context managers and observability hooks. Check the entire SDK with mypy in CI.
+- Attach usage and metadata to completed event streams. Treat missing pricing as unknown, isolate hook failures and prevent duplicate terminal events.
+
 ## 0.7.0 - 2026-12-16
 
 ### Fixed

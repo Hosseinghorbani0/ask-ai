@@ -49,3 +49,9 @@ Each request budget now counts transport retries at dispatch. A backoff interrup
 The old CI target checked one adapter. Running mypy 2.4.1 across the package after the dispatch work reported 53 errors in 11 files, including newly introduced closeable iterator annotations. Checking unannotated function bodies exposed two more. The [contributor command](../CONTRIBUTING.md#run-the-checks) now covers all 27 modules and [consumer examples](../tests/typing_contracts.py). Keep those examples independent of vendor credentials. The SDK exports `StreamEvent` so narrowing `Completed` exposes a `Response`, and the provider type survives context management and `use()`.
 
 This is a regression check, not complete static coverage. Provider SDKs are optional, external imports may lack types, and extension points still use `Any`.
+
+### Typed stream observations
+
+The SDK now reuses request metadata for typed streams. Only the last usage snapshot is used. [OpenAI's streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) describes why an interrupted stream may lack a final usage report. Following [OpenTelemetry's separation between metrics and content](https://opentelemetry.io/blog/2026/genai-observability/), new stream hooks receive metadata without response contents or tool arguments. No exporter or dependency is installed. Legacy response callbacks retain their existing response field.
+
+[Regression cases](../tests/test_stream_observability.py) include an observer whose cost calculation raises a provider timeout. Before isolation, a successful response could be replayed on a second provider. Pricing for a reported generation is an estimate. It excludes unreported attempts, discounts, cache pricing and media. Direct text streams stay incremental and do not retain full output for telemetry.

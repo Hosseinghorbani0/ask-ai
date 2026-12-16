@@ -1,5 +1,6 @@
+import math
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 
 @dataclass(frozen=True)
@@ -22,9 +23,8 @@ def usage_from_fields(
     def field(name: Optional[str]) -> Optional[int]:
         if name is None:
             return None
-        if isinstance(source, dict):
-            return source.get(name)
-        return getattr(source, name, None)
+        value = source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+        return value if type(value) is int and value >= 0 else None
 
     input_tokens = field(input_field)
     output_tokens = field(output_field)
@@ -70,15 +70,25 @@ class Observability:
         except Exception:
             return
 
-    def cost(self, model: str, usage: Optional[Usage]) -> Optional[float]:
+    def cost(self, model: str, usage: Optional[Union[Usage, dict[str, Any]]]) -> Optional[float]:
+        """Estimate token cost per million. Unknown prices or counts stay unknown."""
         if isinstance(usage, dict):
-            usage = Usage(**usage)
-        if usage is None or model not in self.pricing:
+            usage = usage_from_fields(usage, "input_tokens", "output_tokens", "total_tokens")
+        if usage is None or usage.input_tokens is None or usage.output_tokens is None:
             return None
-        prices = self.pricing[model]
-        if usage.input_tokens is None or usage.output_tokens is None:
+        prices = self.pricing.get(model)
+        if not isinstance(prices, dict):
             return None
-        return (
-            usage.input_tokens * prices.get("input", 0.0)
-            + usage.output_tokens * prices.get("output", 0.0)
-        ) / 1_000_000
+        if any(type(n) is not int or n < 0 for n in (usage.input_tokens, usage.output_tokens)):
+            return None
+        try:
+            incoming, outgoing = prices["input"], prices["output"]
+            if any(
+                type(n) not in (int, float) or n < 0 or not math.isfinite(n)
+                for n in (incoming, outgoing)
+            ):
+                return None
+            cost = (usage.input_tokens * incoming + usage.output_tokens * outgoing) / 1_000_000
+            return cost if math.isfinite(cost) else None
+        except (KeyError, OverflowError):
+            return None

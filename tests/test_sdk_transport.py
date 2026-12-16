@@ -181,6 +181,9 @@ def test_sdk_contract(kind, operation, wire):
                 if "events" in operation:
                     assert isinstance(items[-1], Completed), items
                     assert items[-1].response.text == "AB"
+                    assert items[-1].response.metadata.usage == items[-1].response.usage
+                    assert items[-1].response.usage.total_tokens == 5
+                    assert items[-1].response.metadata.retry_count == 0
                     assert [x.text for x in items if isinstance(x, TextDelta)] == ["A", "B"]
                     assert any(isinstance(x, UsageUpdate) and x.total_tokens == 5 for x in items)
                 else:

@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import aclosing, closing
+from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union
@@ -36,7 +37,7 @@ from .exceptions import (
     safe_provider_error_label,
 )
 from .media import AudioObject, ImageObject
-from .observability import Observability, ResponseMetadata, Usage
+from .observability import Observability, ResponseMetadata, Usage, usage_from_fields
 
 if TYPE_CHECKING:
     from .session import ConversationSession
@@ -172,6 +173,33 @@ StreamEvent = Union[TextDelta, ToolCall, UsageUpdate, Error, Completed[Response]
 _ProviderT = TypeVar("_ProviderT", bound="BaseProvider")
 
 
+class _StreamSummary:
+    """Accumulate text once and retain the last usage snapshot, never tool arguments."""
+
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.usage: Optional[UsageUpdate] = None
+        self.terminal: Optional[Union[Completed[Response], Error]] = None
+
+    def record(self, event: StreamEvent) -> bool:
+        if isinstance(event, (Completed, Error)):
+            self.terminal = event
+            return True
+        if isinstance(event, TextDelta):
+            self.text.append(event.text)
+        elif isinstance(event, UsageUpdate):
+            self.usage = event
+        return False
+
+
+def _emit(middleware: Observability, event: dict[str, Any]) -> None:
+    try:
+        middleware.emit(event)
+    except Exception as exc:
+        # Custom middleware may override emit(). Telemetry cannot authorize replay.
+        logger.warning("Observability callback failed: %s", type(exc).__name__)
+
+
 class BaseProvider:
     """
     Abstract base class for all AI providers.
@@ -295,10 +323,12 @@ class BaseProvider:
         """Return conservative capabilities for custom providers."""
         return Capabilities()
 
-    def _attach_metadata(self, response: Response, started_at: float, retry_count: int) -> Response:
+    def _attach_metadata(
+        self, response: Response, started_at: float, retry_count: int, *, stream: bool = False
+    ) -> Response:
         usage = getattr(response, "usage", None)
         if isinstance(usage, dict):
-            usage = Usage(**usage)
+            usage = usage_from_fields(usage, "input_tokens", "output_tokens", "total_tokens")
         model = response._kwargs.get("media_model", self.model) if response.media is not None else self.model
         metadata = ResponseMetadata(
             provider=self.__class__.__name__,
@@ -310,11 +340,20 @@ class BaseProvider:
         )
         response.metadata = metadata
         for middleware in getattr(self, "_middleware", []):
-            metadata = ResponseMetadata(
-                **{**metadata.__dict__, "estimated_cost": middleware.cost(model, usage) if response.media is None else None}
-            )
-            response.metadata = metadata
-            middleware.emit({"type": "completed", "metadata": metadata, "response": response})
+            cost = None
+            if response.media is None:
+                try:
+                    cost = middleware.cost(model, usage)
+                except Exception as exc:
+                    logger.warning("Cost estimation failed: %s", type(exc).__name__)
+            current = metadata
+            if cost is not None:
+                current = replace(metadata, estimated_cost=cost)
+                response.metadata = current
+            event: dict[str, Any] = {"type": "completed", "metadata": current}
+            if not stream:
+                event["response"] = response
+            _emit(middleware, event)
         return response
 
     def _attach_failure_metadata(self, error: Exception, started_at: float, retry_count: int) -> None:
@@ -326,7 +365,8 @@ class BaseProvider:
             failure_reason=type(error).__name__,
         )
         for middleware in getattr(self, "_middleware", []):
-            middleware.emit(
+            _emit(
+                middleware,
                 {
                     "type": "failed",
                     "metadata": metadata,
@@ -336,6 +376,22 @@ class BaseProvider:
                     },
                 }
             )
+
+    def _finish_stream(
+        self, summary: _StreamSummary, started_at: float, retry_count: int
+    ) -> Union[Completed[Response], Error]:
+        end = summary.terminal
+        if isinstance(end, Error):
+            self._attach_failure_metadata(end.error, started_at, retry_count)
+            return end
+        response = end.response if end is not None else None
+        if response is None:
+            response = Response(text="".join(summary.text))
+        usage = end.usage if end is not None and end.usage is not None else summary.usage
+        if usage is not None:
+            response.usage = usage_from_fields(usage, "input_tokens", "output_tokens", "total_tokens")
+        self._attach_metadata(response, started_at, retry_count, stream=True)
+        return Completed(response=response, usage=usage)
 
     def _validation_retry_messages(
         self, messages: list[dict[str, str]], response: Response, error: StructuredValidationError
@@ -615,33 +671,25 @@ class BaseProvider:
                 yield last_error
             return
 
-        emitted_chunks = 0
-        text_parts = []
-        usage = None
+        started_at = time.perf_counter()
+        summary = _StreamSummary()
         final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
         retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         try:
-            for event in self._iter_with_retry(
+            with closing(self._iter_with_retry(
                 lambda: self._send_request_stream_events(messages, final_config),
                 retry,
                 deadline=self._create_deadline(final_config),
                 config=final_config,
-            ):
-                if isinstance(event, TextDelta):
-                    emitted_chunks += 1
-                    text_parts.append(event.text)
+            )) as stream:
+                for event in stream:
+                    if summary.record(event):
+                        break
                     yield event
-                elif isinstance(event, UsageUpdate):
-                    usage = event
-                    yield event
-                elif isinstance(event, ToolCall):
-                    yield event
-                else:
-                    yield event
-            yield Completed(response=Response(text="".join(text_parts)), usage=usage)
         except Exception as error:
-            yield Error(error=error, emitted_chunks=emitted_chunks)
+            summary.terminal = Error(error=error, emitted_chunks=len(summary.text))
+        yield self._finish_stream(summary, started_at, final_config._retry_count)
 
     # ─── Async API ──────────────────────────────────────────
 
@@ -793,9 +841,8 @@ class BaseProvider:
                 yield last_error
             return
 
-        emitted_chunks = 0
-        text_parts = []
-        usage = None
+        started_at = time.perf_counter()
+        summary = _StreamSummary()
         final_config = self._build_final_config(kwargs, streaming=True)
         messages = self._prepare_messages(query, final_config)
         retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
@@ -807,20 +854,12 @@ class BaseProvider:
                 config=final_config,
             )) as stream:
                 async for event in stream:
-                    if isinstance(event, TextDelta):
-                        emitted_chunks += 1
-                        text_parts.append(event.text)
-                        yield event
-                    elif isinstance(event, UsageUpdate):
-                        usage = event
-                        yield event
-                    elif isinstance(event, ToolCall):
-                        yield event
-                    else:
-                        yield event
-            yield Completed(response=Response(text="".join(text_parts)), usage=usage)
+                    if summary.record(event):
+                        break
+                    yield event
         except Exception as error:
-            yield Error(error=error, emitted_chunks=emitted_chunks)
+            summary.terminal = Error(error=error, emitted_chunks=len(summary.text))
+        yield self._finish_stream(summary, started_at, final_config._retry_count)
 
     # ─── Config Helpers ─────────────────────────────────────
 
