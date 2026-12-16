@@ -80,9 +80,13 @@ Generate one typed branch per scalar kind for [mixed enum values](https://json-s
 
 An alternating run of the import probe on the final checkout and 7c079fe, using seven new processes per checkout on the same machine, yielded medians of 66.8 ms and 1,720 ms respectively. The new checkout added 129 modules and loaded zero vendor SDKs. Timing varies by host and load. The structural guarantee matters more than any one median.
 
+### Media writes and viewer lifetime
+
+A writer accepting three bytes per call received only 3 of 19 bytes while `save` reported success. The write loop now requires forward progress, flushes caller streams, and leaves ownership with callers. Path writes retain their overwrite semantics. This does not make arbitrary destinations transactional. Failed temporary writes and failed viewer launches release only the associated file. Successful viewer launches may need the file after returning, so retain it for exit cleanup. Test with controlled streams and mocked viewer calls in [media I/O tests](../tests/test_media_io.py). No desktop applications or audio devices are required.
+
 ### Continuation
 
-- Local CPython 3.13.5 passed 791 tests with 86% statement coverage, Ruff and mypy with untyped bodies checked (28 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
+- Local CPython 3.13.5 passed 805 tests with 88% statement coverage, Ruff and mypy with untyped bodies checked (28 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Review media file handling, especially short writes, temporary file lifetime and playback failure paths. Also probe provider cancellation while the SDK retries internally. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
+- Probe cancellation during SDK backoff and structured negotiation with the supported minimum SDKs. Compare provider timeouts with actual server-side retry hints. Review malformed image dimensions and WAV header parsing as separate inputs. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.

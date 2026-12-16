@@ -9,6 +9,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO, Optional, TypeVar, Union
@@ -36,32 +38,60 @@ class MediaPlaybackError(MediaError):
     pass
 
 
+def _write_all(write: Callable[[Union[bytes, memoryview]], Optional[int]], data: bytes) -> None:
+    """Handle partial writes without copying the rest of a large payload."""
+    offset = 0
+    while offset < len(data):
+        written = write(data if not offset else memoryview(data)[offset:])
+        if type(written) is not int or not 0 < written <= len(data) - offset:
+            raise OSError("Media stream returned an invalid byte count.")
+        offset += written
+
+
 class TempFileManager:
-    """Tracks and safely cleans up temporary media files upon process exit."""
-    _tracked_files: set = set()
+    """Keep successful launches readable by external viewers until process exit."""
+    _tracked_files: set[Path] = set()
 
     @classmethod
     def create_temp_file(cls, data: bytes, suffix: str) -> Path:
-        """Creates a temporary file, registers it for cleanup, and writes bytes."""
+        path = None
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-                temp_file.write(data)
-                temp_path = Path(temp_file.name)
-                cls._tracked_files.add(temp_path)
-                return temp_path
-        except Exception as e:
-            raise MediaError(f"Failed to create temporary file: {e}") from e
+                path = Path(temp_file.name)
+                cls._tracked_files.add(path)
+                _write_all(temp_file.write, data)
+            return path
+        except BaseException as error:
+            if path is not None:
+                cls._discard(path)
+            if not isinstance(error, Exception):
+                raise
+            raise MediaError("Failed to create temporary media file.") from error
+
+    @classmethod
+    @contextmanager
+    def for_viewer(cls, data: bytes, suffix: str) -> Iterator[Path]:
+        path = cls.create_temp_file(data, suffix)
+        try:
+            yield path
+        except BaseException:
+            cls._discard(path)
+            raise
+
+    @classmethod
+    def _discard(cls, path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            # Retain for a later cleanup attempt if a viewer still has it open.
+            logger.debug("Temporary media cleanup failed: %s", type(error).__name__)
+        else:
+            cls._tracked_files.discard(path)
 
     @classmethod
     def cleanup(cls) -> None:
-        """Removes all registered temporary files from disk."""
-        for path in list(cls._tracked_files):
-            try:
-                if path.exists():
-                    path.unlink()
-                cls._tracked_files.remove(path)
-            except Exception as e:
-                logger.debug(f"Could not remove temp file '{path}': {e}")
+        for path in cls._tracked_files.copy():
+            cls._discard(path)
 
 
 # Register automatic temp file cleanup at application exit
@@ -231,7 +261,7 @@ class MediaObject:
         """
         try:
             if not isinstance(destination, (str, os.PathLike)):
-                destination.write(self._data)
+                _write_all(destination.write, self._data)
                 destination.flush()
                 return Path("stream")
 
@@ -239,7 +269,7 @@ class MediaObject:
             out_path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(out_path, "wb") as f:
-                f.write(self._data)
+                _write_all(f.write, self._data)
             return out_path
         except Exception as e:
             raise MediaError(f"Failed to save media payload to '{destination}': {e}") from e
@@ -373,8 +403,8 @@ class ImageObject(MediaObject):
         except Exception:
             # Fallback to native OS handler via temporary file
             suffix = f".{self._format}" if self._format != "bin" else ".png"
-            temp_path = TempFileManager.create_temp_file(self._data, suffix=suffix)
-            _open_file_with_os(temp_path)
+            with TempFileManager.for_viewer(self._data, suffix) as temp_path:
+                _open_file_with_os(temp_path)
 
     def resize(self, width: int, height: int) -> "ImageObject":
         """Resizes image to target dimensions and returns a new ImageObject instance."""
@@ -415,7 +445,10 @@ class AudioObject(MediaObject):
         Supports native Windows winsound, macOS afplay, Linux aplay/paplay, or system default.
         """
         suffix = f".{self._format}"
-        temp_path = TempFileManager.create_temp_file(self._data, suffix=suffix)
+        with TempFileManager.for_viewer(self._data, suffix) as temp_path:
+            self._play_file(temp_path)
+
+    def _play_file(self, temp_path: Path) -> None:
         sys_name = platform.system()
 
         try:
@@ -458,8 +491,8 @@ class VideoObject(MediaObject):
     def play(self) -> None:
         """Plays video using system default video player."""
         suffix = f".{self._format}"
-        temp_path = TempFileManager.create_temp_file(self._data, suffix=suffix)
-        _open_file_with_os(temp_path)
+        with TempFileManager.for_viewer(self._data, suffix) as temp_path:
+            _open_file_with_os(temp_path)
 
 
 def _is_command_available(cmd: str) -> bool:
