@@ -1,0 +1,131 @@
+"""Resource ownership and absolute deadlines shared by routing and fallback."""
+
+import asyncio
+import logging
+import sys
+import time
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, Optional, TypeVar
+
+from .exceptions import ProviderTimeoutError
+
+_T = TypeVar("_T")
+logger = logging.getLogger("ask_ai")
+
+
+def remaining(deadline: float) -> float:
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ProviderTimeoutError("Total request deadline exceeded.")
+    return seconds
+
+
+def check_deadline(deadline: Optional[float]) -> None:
+    if deadline is not None:
+        remaining(deadline)
+
+
+async def await_before(start: Callable[[], Awaitable[_T]], deadline: Optional[float]) -> _T:
+    """Start only while time remains. Await cancellation and reject a late result."""
+    if deadline is None:
+        return await start()
+    seconds = remaining(deadline)
+    try:
+        if sys.version_info >= (3, 11):
+            # Keep successive reads of an async iterator in the consumer's task.
+            async with asyncio.timeout(seconds):
+                result = await start()
+        else:
+            result = await asyncio.wait_for(start(), timeout=seconds)
+    except asyncio.TimeoutError as exc:
+        if time.monotonic() < deadline:
+            raise
+        raise ProviderTimeoutError("Total request deadline exceeded.") from exc
+    check_deadline(deadline)
+    return result
+
+
+async def close_async_resource(resource: Any) -> None:
+    """SDK streams expose either aclose() or an awaitable close()."""
+    close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
+    if callable(close):
+        result = close()
+        if hasattr(result, "__await__"):
+            await result
+
+
+def _close(resource: Any) -> None:
+    try:
+        close = getattr(resource, "close", None)
+        if callable(close):
+            close()
+    except Exception as exc:
+        _close_warning(resource, exc)
+
+
+async def _aclose(resource: Any) -> None:
+    try:
+        await close_async_resource(resource)
+    except Exception as exc:
+        _close_warning(resource, exc)
+
+
+def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Iterator[_T]:
+    iterator = iter(stream)
+    try:
+        while True:
+            check_deadline(deadline)
+            try:
+                item = next(iterator)
+            except StopIteration:
+                check_deadline(deadline)
+                return
+            check_deadline(deadline)
+            yield item
+    finally:
+        _close(iterator)
+
+
+async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> AsyncIterator[_T]:
+    iterator = aiter(stream)
+    try:
+        while True:
+            try:
+                item = await await_before(lambda: anext(iterator), deadline)
+            except StopAsyncIteration:
+                check_deadline(deadline)
+                return
+            yield item
+    finally:
+        await _aclose(iterator)
+
+
+def _close_warning(client: Any, exc: Exception) -> None:
+    # Cleanup is outside retry policy. A close failure must never replay a paid request.
+    logger.warning("Could not close %s: %s", type(client).__name__, type(exc).__name__)
+
+
+@contextmanager
+def fallback_client(provider: Any) -> Iterator[Any]:
+    """Own instances constructed from classes. Borrow caller-supplied objects."""
+    if not isinstance(provider, type):
+        yield provider
+        return
+    client = provider()
+    try:
+        yield client
+    finally:
+        _close(client)
+
+
+@asynccontextmanager
+async def async_fallback_client(provider: Any) -> AsyncIterator[Any]:
+    if not isinstance(provider, type):
+        yield provider
+        return
+    client = provider()
+    try:
+        yield client
+    finally:
+        await _aclose(client)

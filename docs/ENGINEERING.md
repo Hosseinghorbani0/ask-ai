@@ -25,3 +25,13 @@ Run `python scripts/benchmark_import.py --runs 7` from the checkout. Pass `--roo
 | Deferred vendor imports | 55 ms | 127 | 0 |
 
 Installed packages were openai 3.71.0, anthropic 2.21.0, google-genai 3.10.0 and groq 1.7.0. The first construction still pays the selected SDK's import cost. The regression check is structural in [test_optional_sdks.py](../tests/test_optional_sdks.py) because wall-clock thresholds would be machine-dependent.
+
+### Dispatch deadlines and resource ownership
+
+In a local asyncio probe, an external adapter that slept for 150 ms exceeded a 20 ms router deadline. Both a regular call and a first stream read waited for the full 150 ms before raising. With [shared dispatch helpers](../ask_ai/_dispatch.py) both raised after about 21 ms on this host. Regression tests use blocked operations and cancellation signals instead of a machine-specific latency threshold.
+
+- Enforce one monotonic deadline before and after each read, including retries and nested routing. Use [asyncio.timeout](https://docs.python.org/3/library/asyncio-task.html#asyncio.timeout) on Python 3.11+ and [wait_for](https://docs.python.org/3.10/library/asyncio-task.html#asyncio.wait_for) on 3.10. A post-check rejects results returned by an adapter that suppressed cancellation. A thread doing synchronous I/O can still outlive its caller.
+- Borrow supplied instances. Close provider instances constructed from classes and finalize their streams first. Keep cleanup exceptions out of the retry decision and log only the resource and exception types. Caller cancellation still propagates.
+- [Dispatch tests](../tests/test_dispatch.py) cover ordinary calls, early exit, cleanup failures and blocked async adapters. Real providers may continue billing after a local cancellation.
+
+The cold-start work also addresses a [recurring developer concern](https://github.com/BerriAI/litellm/issues/7605). We have not measured competitor performance or production throughput.

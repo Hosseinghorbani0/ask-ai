@@ -9,13 +9,23 @@ import weakref
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional, Union
 
 from ._budget import RequestBudget, count
+from ._dispatch import (
+    aiter_before,
+    async_fallback_client,
+    await_before,
+    check_deadline,
+    close_async_resource,
+    fallback_client,
+    iter_before,
+    remaining,
+)
 from .capabilities import Capabilities
 from .config import CONFIG_OPTION_NAMES, AdvancedConfig, expand_options, validate_option_names
 from .events import Completed, Error, TextDelta, ToolCall, UsageUpdate
@@ -156,15 +166,6 @@ class Response:
                 f.write(self.text)
 
 
-async def close_async_resource(resource: Any) -> None:
-    """SDK streams expose either aclose() or an awaitable close()."""
-    close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
-    if callable(close):
-        result = close()
-        if hasattr(result, "__await__"):
-            await result
-
-
 class BaseProvider:
     """
     Abstract base class for all AI providers.
@@ -226,8 +227,10 @@ class BaseProvider:
     async def aclose(self) -> None:
         """Close the provider's asynchronous client, if it has one."""
         client = getattr(self, "_async_client", None)
-        await close_async_resource(client)
-        self.close()
+        try:
+            await close_async_resource(client)
+        finally:
+            self.close()
 
     def __enter__(self):
         return self
@@ -491,31 +494,19 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
-                if isinstance(p, type):
-                    try:
-                        p_inst = p()
-                    except Exception as e:
-                        if not self._is_retryable_error(e):
-                            raise
-                        last_error = e
-                        errors.append(safe_provider_error_label(p.__name__, e))
-                        continue
-                else:
-                    p_inst = p
+                check_deadline(fallback_deadline)
                 try:
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, p_inst
-                    )
-                    response = p_inst.ask(query, **attempt_options)
-                    self._ensure_fallback_deadline(fallback_deadline)
-                    return response
+                    with fallback_client(p) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        response = client.ask(query, **options)
+                        check_deadline(fallback_deadline)
+                        return response
                 except Exception as e:
                     if not self._is_retryable_error(e):
                         raise
-                    self._ensure_fallback_deadline(fallback_deadline, e)
+                    check_deadline(fallback_deadline)
                     last_error = e
-                    provider_name = p_inst.__class__.__name__
+                    provider_name = p.__name__ if isinstance(p, type) else type(p).__name__
                     errors.append(safe_provider_error_label(provider_name, e))
                     logger.warning(
                         "Provider fallback failed for %s: %s",
@@ -553,35 +544,23 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
-                if isinstance(p, type):
-                    try:
-                        p_inst = p()
-                    except Exception as e:
-                        if not self._is_retryable_error(e):
-                            raise
-                        last_error = e
-                        errors.append(safe_provider_error_label(p.__name__, e))
-                        continue
-                else:
-                    p_inst = p
+                check_deadline(fallback_deadline)
+                emitted = False
                 try:
-                    emitted = False
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, p_inst
-                    )
-                    for chunk in self._iter_fallback_stream(
-                        p_inst.ask_stream(query, **attempt_options), fallback_deadline
-                    ):
-                        emitted = True
-                        yield chunk
-                    return
+                    with fallback_client(p) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        source = client.ask_stream(query, **options)
+                        with closing(iter_before(source, fallback_deadline)) as stream:
+                            for chunk in stream:
+                                emitted = True
+                                yield chunk
+                        return
                 except Exception as e:
                     if emitted or not self._is_retryable_error(e):
                         raise
-                    self._ensure_fallback_deadline(fallback_deadline, e)
+                    check_deadline(fallback_deadline)
                     last_error = e
-                    provider_name = p_inst.__class__.__name__
+                    provider_name = p.__name__ if isinstance(p, type) else type(p).__name__
                     errors.append(safe_provider_error_label(provider_name, e))
                     logger.warning(
                         "Provider fallback failed for %s: %s",
@@ -613,37 +592,34 @@ class BaseProvider:
             for provider, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
+                check_deadline(fallback_deadline)
                 emitted = False
                 try:
-                    provider_instance = provider() if isinstance(provider, type) else provider
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, provider_instance
-                    )
-                    for event in self._iter_fallback_stream(
-                        provider_instance.ask_stream_events(query, **attempt_options),
-                        fallback_deadline,
-                    ):
-                        if isinstance(event, Error):
-                            if not emitted and event.emitted_chunks == 0:
-                                if not self._is_retryable_error(event.error):
+                    with fallback_client(provider) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        source = client.ask_stream_events(query, **options)
+                        with closing(iter_before(source, fallback_deadline)) as stream:
+                            for event in stream:
+                                if isinstance(event, Error):
+                                    if not emitted and event.emitted_chunks == 0:
+                                        if not self._is_retryable_error(event.error):
+                                            yield event
+                                            return
+                                        last_error = event
+                                        break
                                     yield event
                                     return
-                                last_error = event
-                                break
-                            yield event
-                            return
-                        emitted = True
-                        yield event
-                    else:
-                        return
+                                emitted = True
+                                yield event
+                            else:
+                                return
                 except Exception as error:
                     if emitted:
                         raise
                     if not self._is_retryable_error(error):
                         yield Error(error=error, emitted_chunks=0)
                         return
-                    self._ensure_fallback_deadline(fallback_deadline, error)
+                    check_deadline(fallback_deadline)
                     last_error = Error(error=error, emitted_chunks=0)
             if last_error is not None:
                 yield last_error
@@ -696,43 +672,17 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
-                if isinstance(p, type):
-                    try:
-                        p_inst = p()
-                    except Exception as e:
-                        if not self._is_retryable_error(e):
-                            raise
-                        last_error = e
-                        errors.append(safe_provider_error_label(p.__name__, e))
-                        continue
-                else:
-                    p_inst = p
+                check_deadline(fallback_deadline)
                 try:
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, p_inst
-                    )
-                    if fallback_deadline is None:
-                        response = await p_inst.ask_async(query, **attempt_options)
-                    else:
-                        remaining = self._remaining_fallback_time(fallback_deadline)
-                        try:
-                            response = await asyncio.wait_for(
-                                p_inst.ask_async(query, **attempt_options),
-                                timeout=remaining,
-                            )
-                        except asyncio.TimeoutError as timeout_error:
-                            raise ProviderTimeoutError(
-                                "Total request deadline exceeded."
-                            ) from timeout_error
-                    self._ensure_fallback_deadline(fallback_deadline)
-                    return response
+                    async with async_fallback_client(p) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        return await await_before(lambda: client.ask_async(query, **options), fallback_deadline)
                 except Exception as e:
                     if not self._is_retryable_error(e):
                         raise
-                    self._ensure_fallback_deadline(fallback_deadline, e)
+                    check_deadline(fallback_deadline)
                     last_error = e
-                    provider_name = p_inst.__class__.__name__
+                    provider_name = p.__name__ if isinstance(p, type) else type(p).__name__
                     errors.append(safe_provider_error_label(provider_name, e))
                     logger.warning(
                         "Provider fallback failed for %s: %s",
@@ -770,37 +720,23 @@ class BaseProvider:
             for p, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
-                if isinstance(p, type):
-                    try:
-                        p_inst = p()
-                    except Exception as e:
-                        if not self._is_retryable_error(e):
-                            raise
-                        last_error = e
-                        errors.append(safe_provider_error_label(p.__name__, e))
-                        continue
-                else:
-                    p_inst = p
+                check_deadline(fallback_deadline)
+                emitted = False
                 try:
-                    emitted = False
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, p_inst
-                    )
-                    async with aclosing(self._aiter_fallback_stream(
-                        p_inst.ask_stream_async(query, **attempt_options),
-                        fallback_deadline,
-                    )) as stream:
-                        async for chunk in stream:
-                            emitted = True
-                            yield chunk
-                    return
+                    async with async_fallback_client(p) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        source = client.ask_stream_async(query, **options)
+                        async with aclosing(aiter_before(source, fallback_deadline)) as stream:
+                            async for chunk in stream:
+                                emitted = True
+                                yield chunk
+                        return
                 except Exception as e:
                     if emitted or not self._is_retryable_error(e):
                         raise
-                    self._ensure_fallback_deadline(fallback_deadline, e)
+                    check_deadline(fallback_deadline)
                     last_error = e
-                    provider_name = p_inst.__class__.__name__
+                    provider_name = p.__name__ if isinstance(p, type) else type(p).__name__
                     errors.append(safe_provider_error_label(provider_name, e))
                     logger.warning(
                         "Provider fallback failed for %s: %s",
@@ -834,40 +770,34 @@ class BaseProvider:
             for provider, retry in fallback_plan:
                 if not fallback_options["_budget"].available:
                     break
-                self._ensure_fallback_deadline(fallback_deadline)
+                check_deadline(fallback_deadline)
                 emitted = False
                 try:
-                    provider_instance = provider() if isinstance(provider, type) else provider
-                    attempt_options = self._fallback_options(
-                        fallback_options, fallback_deadline, retry, provider_instance
-                    )
-                    async with aclosing(self._aiter_fallback_stream(
-                        provider_instance.ask_stream_events_async(
-                            query, **attempt_options
-                        ),
-                        fallback_deadline,
-                    )) as stream:
-                        async for event in stream:
-                            if isinstance(event, Error):
-                                if not emitted and event.emitted_chunks == 0:
-                                    if not self._is_retryable_error(event.error):
-                                        yield event
-                                        return
-                                    last_error = event
-                                    break
+                    async with async_fallback_client(provider) as client:
+                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        source = client.ask_stream_events_async(query, **options)
+                        async with aclosing(aiter_before(source, fallback_deadline)) as stream:
+                            async for event in stream:
+                                if isinstance(event, Error):
+                                    if not emitted and event.emitted_chunks == 0:
+                                        if not self._is_retryable_error(event.error):
+                                            yield event
+                                            return
+                                        last_error = event
+                                        break
+                                    yield event
+                                    return
+                                emitted = True
                                 yield event
+                            else:
                                 return
-                            emitted = True
-                            yield event
-                        else:
-                            return
                 except Exception as error:
                     if emitted:
                         raise
                     if not self._is_retryable_error(error):
                         yield Error(error=error, emitted_chunks=0)
                         return
-                    self._ensure_fallback_deadline(fallback_deadline, error)
+                    check_deadline(fallback_deadline)
                     last_error = Error(error=error, emitted_chunks=0)
             if last_error is not None:
                 yield last_error
@@ -1040,25 +970,6 @@ class BaseProvider:
             raise ValueError("total_timeout must be a finite positive number.")
         return time.monotonic() + total_timeout
 
-    @staticmethod
-    def _remaining_fallback_time(deadline: float) -> float:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ProviderTimeoutError("Total request deadline exceeded.")
-        return remaining
-
-    @classmethod
-    def _ensure_fallback_deadline(
-        cls, deadline: Optional[float], cause: Optional[Exception] = None
-    ) -> None:
-        if deadline is not None:
-            try:
-                cls._remaining_fallback_time(deadline)
-            except ProviderTimeoutError as timeout_error:
-                if cause is not None:
-                    raise timeout_error from cause
-                raise
-
     def _fallback_options(
         self,
         options: dict[str, Any],
@@ -1068,7 +979,7 @@ class BaseProvider:
     ) -> dict[str, Any]:
         attempt_options = self._options_for_provider(provider, {**options, "retry": retry})
         if deadline is not None:
-            attempt_options["total_timeout"] = self._remaining_fallback_time(deadline)
+            attempt_options["total_timeout"] = remaining(deadline)
         return attempt_options
 
     @staticmethod
@@ -1091,67 +1002,14 @@ class BaseProvider:
             config._budget.deadline = deadline
             config._budget.charge()
 
-    def _iter_fallback_stream(
-        self, stream: Iterator[Any], deadline: Optional[float]
-    ) -> Iterator[Any]:
-        iterator = iter(stream)
-        try:
-            while True:
-                self._ensure_fallback_deadline(deadline)
-                try:
-                    item = next(iterator)
-                except StopIteration:
-                    return
-                self._ensure_fallback_deadline(deadline)
-                yield item
-        finally:
-            close = getattr(iterator, "close", None)
-            if close is not None:
-                close()
-
-    async def _aiter_fallback_stream(
-        self, stream: Any, deadline: Optional[float]
-    ) -> AsyncIterator[Any]:
-        iterator = aiter(stream)
-        try:
-            while True:
-                if deadline is None:
-                    try:
-                        item = await anext(iterator)
-                    except StopAsyncIteration:
-                        return
-                else:
-                    remaining = self._remaining_fallback_time(deadline)
-                    try:
-                        item = await asyncio.wait_for(
-                            anext(iterator), timeout=remaining
-                        )
-                    except StopAsyncIteration:
-                        return
-                    except asyncio.TimeoutError as timeout_error:
-                        raise ProviderTimeoutError(
-                            "Total request deadline exceeded."
-                        ) from timeout_error
-                self._ensure_fallback_deadline(deadline)
-                yield item
-        finally:
-            close = getattr(iterator, "aclose", None)
-            if close is not None:
-                await close()
-
     @staticmethod
     def _apply_deadline(config: AdvancedConfig, deadline: Optional[float]) -> float:
         if deadline is None:
             return float("inf")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ProviderTimeoutError("Total request deadline exceeded.")
+        seconds = remaining(deadline)
         configured_timeout = config.extra.get("timeout")
-        if configured_timeout is None:
-            config.extra["timeout"] = remaining
-        else:
-            config.extra["timeout"] = min(float(configured_timeout), remaining)
-        return remaining
+        config.extra["timeout"] = seconds if configured_timeout is None else min(float(configured_timeout), seconds)
+        return seconds
 
     def _prepare_messages(self, query: str, config: AdvancedConfig) -> list[dict[str, str]]:
         """Build the messages list from query, persona, and config."""
@@ -1206,23 +1064,14 @@ class BaseProvider:
         self._retry_count = 0
         while True:
             emitted = False
-            iterator = None
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
                     self._charge_attempt(config, deadline)
-                iterator = iter(iterator_factory())
-                while True:
-                    if config is not None:
-                        self._apply_deadline(config, deadline)
-                    try:
-                        item = next(iterator)
-                    except StopIteration:
-                        break
-                    if config is not None:
-                        self._apply_deadline(config, deadline)
-                    emitted = True
-                    yield item
+                with closing(iter_before(iterator_factory(), deadline)) as stream:
+                    for item in stream:
+                        emitted = True
+                        yield item
                 self._retry_count = attempts
                 return
             except Exception as error:
@@ -1246,10 +1095,6 @@ class BaseProvider:
                         time.sleep(remaining)
                         raise ProviderTimeoutError("Total request deadline exceeded.") from error
                 time.sleep(delay)
-            finally:
-                close = getattr(iterator, "close", None)
-                if close is not None:
-                    close()
 
     async def _aiter_with_retry(
         self,
@@ -1266,30 +1111,14 @@ class BaseProvider:
         self._retry_count = 0
         while True:
             emitted = False
-            iterator = None
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
                     self._charge_attempt(config, deadline)
-                iterator = aiter(iterator_factory())
-                while True:
-                    if config is not None:
-                        remaining = self._apply_deadline(config, deadline)
-                    else:
-                        remaining = float("inf")
-                    try:
-                        if deadline is None:
-                            item = await anext(iterator)
-                        else:
-                            item = await asyncio.wait_for(anext(iterator), timeout=remaining)
-                    except StopAsyncIteration:
-                        break
-                    except asyncio.TimeoutError as timeout_error:
-                        raise ProviderTimeoutError(
-                            "Total request deadline exceeded."
-                        ) from timeout_error
-                    emitted = True
-                    yield item
+                async with aclosing(aiter_before(iterator_factory(), deadline)) as stream:
+                    async for item in stream:
+                        emitted = True
+                        yield item
                 self._retry_count = attempts
                 return
             except Exception as error:
@@ -1313,10 +1142,6 @@ class BaseProvider:
                         await asyncio.sleep(remaining)
                         raise ProviderTimeoutError("Total request deadline exceeded.") from error
                 await asyncio.sleep(delay)
-            finally:
-                close = getattr(iterator, "aclose", None)
-                if close is not None:
-                    await close()
 
     def _execute_with_retry(
         self,
@@ -1388,23 +1213,13 @@ class BaseProvider:
 
         while attempts <= retry:
             try:
-                remaining = self._apply_deadline(config, deadline)
-                self._charge_attempt(config, deadline)
-                if deadline is None:
-                    response = await func(messages, config, output_type)
-                else:
-                    response = await asyncio.wait_for(
-                        func(messages, config, output_type),
-                        timeout=remaining,
-                    )
                 self._apply_deadline(config, deadline)
+                self._charge_attempt(config, deadline)
+                response = await await_before(lambda: func(messages, config, output_type), deadline)
                 self._retry_count = attempts
                 return response
-            except asyncio.TimeoutError as timeout_error:
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise ProviderTimeoutError("Total request deadline exceeded.") from timeout_error
-                raise
             except Exception as e:
+                check_deadline(deadline)
                 last_error = e
                 if self._is_retryable_error(e) and attempts < retry and self._can_attempt(config):
                     attempts += 1
@@ -1428,7 +1243,8 @@ class BaseProvider:
         from .exceptions import AskAINetworkError
         raise AskAINetworkError(f"Request failed after {retry} retries. Last error: {last_error}")
 
-    def _is_retryable_error(self, e: Exception) -> bool:
+    @staticmethod
+    def _is_retryable_error(e: Exception) -> bool:
         """Dynamically detect rate limits and network timeouts across different provider SDKs."""
         from .exceptions import (
             AskAINetworkError,
