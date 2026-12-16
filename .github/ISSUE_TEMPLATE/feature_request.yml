@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement to AskAI or its documentation.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: Describe a concrete use case and where the current API or documentation falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would a good result look like?
+      description: A short example, expected output or link to public provider docs can help. Omit keys and private data.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What workaround have you tried?

@@ -1,26 +1,55 @@
-# ask-ai
+# AskAI · One Python API for multiple LLM providers
 
+[![CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/askai-python.svg)](https://pypi.org/project/askai-python/)
 [![Python versions](https://img.shields.io/pypi/pyversions/askai-python.svg)](https://pypi.org/project/askai-python/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**A small, typed Python SDK for calling several LLM providers through a consistent API.**
-Use it from scripts and Python applications without adopting a larger orchestration framework.
+AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, Azure OpenAI, OpenRouter and OpenAI-compatible endpoints. Switch providers without rewriting your streaming or validation code. Requests go directly to your chosen provider.
 
-`ask-ai` is a client library, not a hosted service or gateway. You create a provider client, call it synchronously or asynchronously, and receive a common `Response` object. Provider SDKs are optional; install only the ones you use.
-
-[0.7.0 release notes and migration guide](docs/RELEASE_0.7.0.md)
-
-## Documentation languages
+[Providers and API keys](#providers) · [Examples](examples/) · [CLI](#command-line-interface) · [Migration to 0.7.0](docs/RELEASE_0.7.0.md)
 
 [English](README.md) · [العربية](docs/README_ar.md) · [فارسی](docs/README_fa.md) · [Español](docs/README_es.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [Türkçe](docs/README_tr.md) · [中文](docs/README_zh.md)
 
-## Contents
+## Quick start
 
-- [Features](#features)
+Install the OpenAI integration on Python 3.10+ and set `OPENAI_API_KEY` in your environment.
+
+```bash
+python -m pip install "askai-python[openai]"
+```
+
+```python
+from ask_ai import OpenAI
+
+with OpenAI() as client:
+    reply = client.ask("Explain a Python generator in one sentence.", max_attempts=1)
+    print(reply.text)
+```
+
+This call allows one generation attempt and may incur charges.
+
+**Switch to Groq** by installing `askai-python[groq]`, setting `GROQ_API_KEY` and replacing `OpenAI` with `Groq` in the import and constructor. Keep the same `client.ask(...)` and `reply.text` lines.
+
+**Exploring without a key?** Run `ask-ai --help` after installation or inspect the [offline capabilities example](examples/capabilities.py).
+
+## What you can do
+
+| Task | How AskAI handles it |
+| --- | --- |
+| [Try a second provider](#retries-fallback-and-routing) | Share one attempt limit and deadline across retries and fallback. |
+| [Stream a reply](#streaming-and-asynchronous-use) | Read text chunks or events in synchronous and asynchronous code. |
+| [Validate JSON](#structured-output) | Parse results into a dataclass or Pydantic model and handle validation errors. |
+| [Track usage](#capabilities-and-observability) | Inspect token counts when the provider returns them. |
+| [Generate media](#media-generation-and-secure-downloads) | Choose an image or speech model explicitly on supported providers. |
+
+Requests accept text input. AskAI does not execute tools, accept vision input or persist conversation history across processes.
+
+<details>
+<summary>Full API guide</summary>
+
 - [Requirements and installation](#requirements-and-installation)
 - [Providers](#providers)
-- [Quick start](#quick-start)
 - [Public API](#public-api)
 - [Request options](#request-options)
 - [Retries, fallback, and routing](#retries-fallback-and-routing)
@@ -34,18 +63,7 @@ Use it from scripts and Python applications without adopting a larger orchestrat
 - [Compatibility and troubleshooting](#compatibility-and-troubleshooting)
 - [Contributing, support, and license](#contributing-support-and-license)
 
-## Features
-
-- Consistent `ask`, `ask_async`, `ask_stream`, and `ask_stream_async` APIs.
-- Optional provider fallback and policy-based routing.
-- Retry handling for transient failures, with per-call and total deadlines.
-- Typed response metadata, normalized token usage, and optional observability hooks.
-- JSON and validated structured responses for supported providers.
-- Optional in-memory conversation sessions.
-- OpenAI-compatible Chat Completions endpoints, including local servers.
-- Secure, policy-controlled media downloads.
-
-The public request API currently sends text; provider capability metadata does not imply vision input support. Tool-call execution and persistent conversation storage are not provided.
+</details>
 
 ## Requirements and installation
 
@@ -90,25 +108,6 @@ Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `
 
 `capabilities()` returns declared support for text, streaming, async streaming, structured output, tool calls, image generation, audio generation, and vision. These are provider declarations, not a guarantee that every model or account enables the feature. In particular, tool-call execution and vision input are not exposed as general request features.
 
-## Quick start
-
-```python
-from ask_ai import OpenAI
-
-client = OpenAI()  # Reads OPENAI_API_KEY
-response = client.ask("Explain what a Python context manager does.")
-print(response.text)
-```
-
-Switch providers by using a different provider class:
-
-```python
-from ask_ai import Anthropic, Google, Groq
-
-answer = Groq().ask("Give me one useful shell tip.")
-print(answer.text)
-```
-
 ## Public API
 
 | Method | Result | Description |
@@ -144,13 +143,16 @@ Constructor defaults are updated by `provider.advanced(...)`, then by session de
 Provider/model support for individual options varies. Unknown options warn by default; strict mode raises `ValueError`. The deprecated `safe_mode` option has no defined behavior. Unsupported output types raise rather than being silently ignored.
 
 ```python
-response = client.ask(
-    "Summarize this topic in three bullets.",
-    temperature=0.2,
-    max_tokens=250,
-    system_message="Be concise and factual.",
-    total_timeout=20,
-)
+from ask_ai import OpenAI
+
+with OpenAI() as client:
+    response = client.ask(
+        "Explain how a cache works in three bullets.",
+        max_tokens=250,
+        system_message="Be concise and factual.",
+        total_timeout=20,
+    )
+    print(response.text)
 ```
 
 ## Retries, fallback, and routing
@@ -160,25 +162,34 @@ For transient failures, AskAI allows two network retries by default. Authenticat
 `max_attempts=1` allows only one generation dispatch. A schema resend, validation retry, provider switch or network retry consumes another slot. Without a cap, normal text allows `1 + retry` dispatches, or `len(providers) + retry` with fallback. Structured output adds one slot for a possible schema resend plus `validation_retries`. A provider may reject a request locally after a slot is reserved.
 
 ```python
-from ask_ai import OpenAI, Groq
+from ask_ai import Groq, OpenAI
 
-response = OpenAI().ask("Hello", providers=[OpenAI, Groq], retry=1)
+with OpenAI() as primary, Groq() as backup:
+    response = primary.ask(
+        "Explain how a cache works.",
+        providers=[primary, backup],
+        retry=0,
+        max_attempts=2,
+        total_timeout=20,
+    )
+    print(response.text)
 ```
 
-Fallback advances on retryable provider failures before output begins. Router disables network retries within each selected provider. Its default budget is the number of providers. A request can lower the router cap.
+Install `askai-python[openai,groq]` and configure both API keys for these examples. The example above allows one attempt per provider. A retryable failure before output begins can send the same prompt to Groq, so choose providers that may receive your data. Router disables network retries within each selected provider. Its default budget is the number of providers. A request can lower the router cap.
 
 ```python
-from ask_ai import OpenAI, Groq, Router
+from ask_ai import Groq, OpenAI, Router
 
-router = Router([OpenAI(), Groq()], max_attempts=2)
-response = router.ask("Hello", max_attempts=1)
+with OpenAI() as primary, Groq() as backup:
+    router = Router([primary, backup], max_attempts=2)
+    print(router.ask("Explain how a cache works.").text)
 ```
 
 Retries and fallbacks can incur additional requests and provider charges, but the shared budget prevents their counts from multiplying. Set a small retry count and a total deadline for cost- and latency-sensitive work. A stream is not retried after chunks have already been yielded.
 
 ## Structured output
 
-Use `response_model` with supported Pydantic models, dataclasses, `TypedDict`, or JSON Schema definitions. The request returns a regular `Response`; access the validated result through `.parsed`:
+Install `askai-python[openai,structured]` for the example below. Use `response_model` with supported Pydantic models, dataclasses, `TypedDict`, or JSON Schema definitions. The request returns a regular `Response`; access the validated result through `.parsed`:
 
 ```python
 from pydantic import BaseModel
@@ -188,13 +199,13 @@ class Summary(BaseModel):
     title: str
     points: list[str]
 
-response = OpenAI().ask(
-    "Summarize the water cycle.",
-    response_model=Summary,
-    validation_retries=1,
-)
-summary = response.parsed
-print(summary.title)
+with OpenAI() as client:
+    response = client.ask(
+        "Summarize the water cycle.",
+        response_model=Summary,
+        validation_retries=1,
+    )
+    print(response.parsed.title)
 ```
 
 Provider-side structured-output support differs. Validation is performed locally, and unsupported or invalid output raises a structured validation error rather than guaranteeing a provider-specific strict schema mode. All streaming methods reject `response_model` and `validation_retries` before dispatch. Fixed tuples and optional fields whose omission differs from null use prompt-based schemas. External JSON Schema references are rejected.
@@ -202,8 +213,11 @@ Provider-side structured-output support differs. Validation is performed locally
 ## Streaming and asynchronous use
 
 ```python
-for chunk in client.ask_stream("Write a short greeting."):
-    print(chunk, end="", flush=True)
+from ask_ai import OpenAI
+
+with OpenAI() as client:
+    for chunk in client.ask_stream("Write a short greeting."):
+        print(chunk, end="", flush=True)
 ```
 
 Async methods use provider async clients:
@@ -213,12 +227,11 @@ import asyncio
 from ask_ai import OpenAI
 
 async def main():
-    client = OpenAI()
-    response = await client.ask_async("Give me a concise definition of an API.")
-    print(response.text)
-    async for chunk in client.ask_stream_async("Now say it in five words."):
-        print(chunk, end="", flush=True)
-    await client.aclose()
+    async with OpenAI() as client:
+        response = await client.ask_async("Give me a concise definition of an API.")
+        print(response.text)
+        async for chunk in client.ask_stream_async("Define an API in five words."):
+            print(chunk, end="", flush=True)
 
 asyncio.run(main())
 ```
@@ -227,7 +240,7 @@ Typed stream events include `TextDelta`, `UsageUpdate`, `Completed`, and `Error`
 
 ## Media generation and secure downloads
 
-Text requests never execute media tools. For OpenAI and Azure, pass both `output_type="image"` or `"audio"` and `media_model` with a supported model or deployment. OpenRouter supports explicit image models. Its default text model cannot generate images. Model availability depends on the account and endpoint. Vision input is unsupported.
+Text requests never execute media tools. For OpenAI and Azure, pass both `output_type="image"` or `"audio"` and `media_model` with a supported model or deployment. OpenRouter supports explicit image models. Its default text model cannot generate images. Model availability depends on the account and endpoint. Vision input is unsupported. Set `IMAGE_MODEL` to an image model available to your account before running this example.
 
 ```python
 import os
@@ -243,7 +256,7 @@ with OpenAI() as client:
 
 The CLI requires `--output-type`, `--media-model` and `--output` together. It refuses to overwrite an existing file. Pillow-based helpers require Python 3.11 or later. On 3.10, `[all]` omits Pillow and raw media bytes remain available.
 
-Secure media downloads require the optional `httpx` extra. By default, downloads require HTTPS, reject redirects and non-public DNS results, and enforce a 25 MiB limit and 30-second timeout. You may restrict MIME types and hosts:
+Secure media downloads require the optional `httpx` extra. By default, downloads require HTTPS, reject redirects and non-public DNS results, and enforce a 25 MiB limit and 30-second timeout. Replace the example URL and host below with an image URL and host you trust.
 
 ```python
 from ask_ai import MediaPolicy, download_media
@@ -265,6 +278,8 @@ Only set `allow_private=True` for trusted private-network URLs. A media policy d
 `provider.session()` creates an optional in-memory conversation:
 
 ```python
+from ask_ai import OpenAI
+
 with OpenAI() as client:
     session = client.session(max_messages=20)
     session.ask("My name is Ada.")
@@ -283,10 +298,10 @@ Use `provider.capabilities()` to inspect declared provider support. Attach an ob
 from ask_ai import Observability, OpenAI
 
 events = []
-client = OpenAI()
-client.use(Observability(on_event=events.append))
-response = client.ask("Return one word.")
-print(response.metadata)
+with OpenAI() as client:
+    client.use(Observability(on_event=events.append))
+    response = client.ask("Return one word.")
+    print(response.metadata)
 ```
 
 Avoid putting prompts, personal data, or credentials into your own telemetry handlers. Hook exceptions are isolated from the request path.
@@ -322,12 +337,9 @@ The CLI uses the selected provider's environment credentials. The generic OpenAI
 
 ## Contributing, support, and license
 
-Bug reports and feature requests are welcome via the [issue tracker](https://github.com/Hosseinghorbani0/ask-ai/issues). For code contributions, open a focused pull request with tests and documentation updates for behavior changes. Run the project checks locally:
+[Report a bug](https://github.com/Hosseinghorbani0/ask-ai/issues/new?template=bug_report.yml) · [Request a feature](https://github.com/Hosseinghorbani0/ask-ai/issues/new?template=feature_request.yml) · [Contributing guide](CONTRIBUTING.md)
 
-```bash
-python -m pytest -q
-ruff check .
-```
+The [CI workflow](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) runs on Linux and Windows with Python 3.10–3.13. [SDK transport tests](tests/test_sdk_transport.py) use controlled HTTP responses. [Live checks](docs/SMOKE_TEST.md) are optional and can incur charges.
 
 Review [CHANGELOG.md](CHANGELOG.md) for release history. Usage questions and bug reports should include a minimal reproducible example and omit API keys, personal data, and other secrets.
 

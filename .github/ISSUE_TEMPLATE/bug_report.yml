@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a reproducible problem with the Python SDK or CLI.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Remove API keys, authorization headers, private URLs and personal data. Replace sensitive prompts with a short example.
+  - type: input
+    id: environment
+    attributes:
+      label: AskAI version, Python version and operating system
+      description: Run `ask-ai --version` and `python --version`.
+      placeholder: "askai-python 0.7.0, Python 3.12, Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider, model and provider SDK version (if applicable)
+      placeholder: "Groq, model name, groq package version"
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Include a minimal Python snippet or CLI command and any relevant installation extras.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+      description: Include the error type and a sanitized traceback if available.
+    validations:
+      required: true
