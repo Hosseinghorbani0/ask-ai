@@ -23,6 +23,7 @@ from ._dispatch import (
     before_redispatch,
     check_deadline,
     close_async_resource,
+    deadline_from,
     fallback_client,
     iter_before,
     remaining,
@@ -955,7 +956,7 @@ class BaseProvider:
                 raise ValueError("total_timeout must be a finite positive number.")
             final_config.extra["total_timeout"] = total_timeout
             # Start once per call before waiting for a session or preparing a schema.
-            final_config._budget.deadline = time.monotonic() + total_timeout
+            final_config._budget.deadline = deadline_from(time.monotonic(), total_timeout)
 
         return final_config
 
@@ -966,7 +967,7 @@ class BaseProvider:
         total_timeout = config.extra.get("total_timeout")
         if total_timeout is None:
             return None
-        return time.monotonic() + float(total_timeout)
+        return deadline_from(time.monotonic(), float(total_timeout))
 
     def _fallback_plan(
         self, providers: list[Any], options: dict[str, Any]
@@ -1022,7 +1023,7 @@ class BaseProvider:
         total_timeout = float(total_timeout)
         if not math.isfinite(total_timeout) or total_timeout <= 0:
             raise ValueError("total_timeout must be a finite positive number.")
-        return time.monotonic() + total_timeout
+        return deadline_from(time.monotonic(), total_timeout)
 
     def _fallback_options(
         self,

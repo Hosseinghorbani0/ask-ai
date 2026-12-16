@@ -192,3 +192,37 @@ def test_unrepresentable_millisecond_wait_stops_before_sleep():
     error.retry_after_ms = "1e30"
     with pytest.raises(ProviderTimeoutError, match="supported wait"):
         _retry_delay(error, 1)
+
+
+@pytest.mark.parametrize("route", ["direct", "fallback", "router"])
+def test_clock_rounding_never_extends_timeout_or_backoff(route, monkeypatch):
+    from types import SimpleNamespace
+
+    from ask_ai import Router
+
+    # Crossing 256 on one clock tick makes (now + 10) - now exceed 10.
+    waits = []
+    timeouts = []
+    clock = SimpleNamespace(monotonic=lambda: 246.004, perf_counter=lambda: 0.0, sleep=waits.append)
+    for module in ("base", "_dispatch", "_budget", "router"):
+        monkeypatch.setattr(f"ask_ai.{module}.time", clock)
+
+    class Probe(ObservableProvider):
+        def _send_request(self, messages, config, output_type=None):
+            timeouts.append(config.extra["timeout"])
+            if route == "direct":
+                error = ProviderTimeoutError("retry")
+                error.retry_after_ms = "45000"
+                raise error
+            return Response("ok")
+
+    client = Probe(api_key="offline")
+    if route == "direct":
+        with pytest.raises(ProviderTimeoutError):
+            client.ask("q", retry=1, total_timeout=10)
+        assert len(waits) == 1 and 9.999 < waits[0] <= 10
+    elif route == "fallback":
+        client.ask("q", providers=[client], total_timeout=10)
+    else:
+        Router([client]).ask("q", total_timeout=10)
+    assert len(timeouts) == 1 and 9.999 < timeouts[0] <= 10

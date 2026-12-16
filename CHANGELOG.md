@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep calculated attempt timeouts and retry waits within `total_timeout` when a monotonic clock reading rounds up during deadline calculation.
 - Keep Azure streaming text, usage and finish reasons intact when filter annotations arrive without a delta.
 - Stop structured requests on explicit refusals, content blocks and tool-only replies. Preserve validation retries for ordinary invalid JSON.
 - Expose the native `response.finish_reason` on text results and completed typed streams. Keep it unknown when the provider supplies no reason.

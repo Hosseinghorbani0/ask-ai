@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import sys
 import time
 from collections.abc import (
@@ -22,6 +23,14 @@ from .exceptions import ProviderTimeoutError
 _T = TypeVar("_T")
 _CLOCK_RESOLUTION = time.get_clock_info("monotonic").resolution
 logger = logging.getLogger("ask_ai")
+
+
+def deadline_from(now: float, seconds: float) -> float:
+    """Keep a rounded absolute deadline within the caller's time budget."""
+    deadline = now + seconds
+    if deadline - now > seconds:
+        return math.nextafter(deadline, now)
+    return deadline
 
 
 def remaining(deadline: float) -> float:

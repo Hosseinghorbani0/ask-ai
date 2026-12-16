@@ -6,7 +6,15 @@ from dataclasses import fields
 from typing import Any, Optional
 
 from ._budget import RequestBudget, count
-from ._dispatch import aiter_before, await_before, before_redispatch, check_deadline, iter_before, remaining
+from ._dispatch import (
+    aiter_before,
+    await_before,
+    before_redispatch,
+    check_deadline,
+    deadline_from,
+    iter_before,
+    remaining,
+)
 from .base import BaseProvider
 from .capabilities import Capabilities
 from .config import expand_options
@@ -73,7 +81,7 @@ class Router:
             total_timeout = float(total_timeout)
             if not math.isfinite(total_timeout) or total_timeout <= 0:
                 raise ValueError("total_timeout must be a finite positive number.")
-            deadline = time.monotonic() + total_timeout
+            deadline = deadline_from(time.monotonic(), total_timeout)
         call_kwargs["retry"] = 0
         requested = call_kwargs.pop("max_attempts", None)
         limit = self.max_attempts
