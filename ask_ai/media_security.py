@@ -1,10 +1,12 @@
 import ipaddress
 import socket
 from dataclasses import dataclass
+from threading import Event
 from typing import Optional
 from urllib.parse import urlparse
 
-from .exceptions import MediaSecurityError
+from ._dispatch import check_deadline, remaining
+from .exceptions import MediaSecurityError, ProviderTimeoutError
 from .media import HeaderInspector
 
 
@@ -77,8 +79,21 @@ class MediaPolicy:
 
 def download_media(url: str, policy: Optional[MediaPolicy] = None) -> bytes:
     """Stream media bytes with URL, MIME, size, and timeout validation."""
-    policy = policy or MediaPolicy()
+    return _download_media(url, policy or MediaPolicy(), deadline=None)
+
+
+def _download_media(
+    url: str, policy: MediaPolicy, *, deadline: Optional[float], cancelled: Optional[Event] = None
+) -> bytes:
+    def check_active() -> None:
+        if cancelled is not None and cancelled.is_set():
+            raise MediaSecurityError("Media download cancelled.")
+        check_deadline(deadline)
+
+    # The worker may have been queued after the provider returned a URL.
+    check_active()
     hostname, addresses = policy._validated_addresses(url)
+    check_active()
     try:
         import httpx
     except ImportError as error:
@@ -86,12 +101,15 @@ def download_media(url: str, policy: Optional[MediaPolicy] = None) -> bytes:
 
     try:
         transport = _create_pinned_transport(httpx, hostname, addresses)
+        timeout = policy.timeout if deadline is None else min(policy.timeout, remaining(deadline))
         with httpx.Client(
-            timeout=policy.timeout,
+            timeout=timeout,
             follow_redirects=False,
             transport=transport,
         ) as client:
+            check_active()
             with client.stream("GET", url) as response:
+                check_active()
                 if 300 <= response.status_code < 400:
                     raise MediaSecurityError(
                         "Media redirects are disabled; use a final HTTPS URL on an allowlisted host."
@@ -119,10 +137,12 @@ def download_media(url: str, policy: Optional[MediaPolicy] = None) -> bytes:
                 chunks = []
                 total = 0
                 for chunk in response.iter_bytes():
+                    check_active()
                     total += len(chunk)
                     if total > policy.max_bytes:
                         raise MediaSecurityError("Media payload exceeds the configured size limit.")
                     chunks.append(chunk)
+                check_active()
                 content_encoding = response.headers.get(
                     "content-encoding", "identity"
                 ).lower()
@@ -145,10 +165,13 @@ def download_media(url: str, policy: Optional[MediaPolicy] = None) -> bytes:
                         f"Media MIME header {content_type!r} conflicts with detected type {detected_mime!r}."
                     )
                 return data
-    except MediaSecurityError:
+    except (MediaSecurityError, ProviderTimeoutError):
         raise
     except Exception as error:
-        raise MediaSecurityError(f"Secure media download failed: {error}") from error
+        # HTTP exception messages and chained tracebacks can contain signed URLs.
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        detail = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+        raise MediaSecurityError(f"Secure media download failed ({detail}).") from None
 
 
 def _normalize_hostname(hostname: str) -> str:

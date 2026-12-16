@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Carry the generation deadline through image downloads, stop cancelled workers between reads and keep signed URLs out of AskAI HTTP download errors.
 - Use WAV frame counts for duration. Exclude headers and padding, preserve short clips and leave uncertain values unknown.
 - Verify image headers before reporting dimensions. Read lossy, lossless and extended WebP dimensions without Pillow.
 - Respect millisecond retry hints across requests and streams. Use the longest valid server delay within the existing call deadline.

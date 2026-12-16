@@ -1,6 +1,8 @@
 from collections.abc import AsyncGenerator, Iterator
+from threading import Event
 from typing import Optional
 
+from .._dispatch import before_redispatch
 from ..base import BaseProvider, Response, close_async_resource
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
@@ -269,11 +271,11 @@ class OpenAIProvider(BaseProvider):
                 timeout=config.extra.get("timeout"),
                 n=1,
             )
-            image = _image(response.data[0], config.extra.get("timeout", 30.0))
+            image = _image(response.data[0], config)
             return Response(
                 text=f"Generated image for: {prompt}", media=image, media_model=config.extra["media_model"],
             )
-        except MediaSecurityError:
+        except (MediaSecurityError, ProviderError):
             # The provider already generated the image. Never buy it again on a download failure.
             raise
         except Exception as e:
@@ -289,11 +291,11 @@ class OpenAIProvider(BaseProvider):
                 timeout=config.extra.get("timeout"),
                 n=1,
             )
-            image = await _image_async(response.data[0], config.extra.get("timeout", 30.0))
+            image = await _image_async(response.data[0], config)
             return Response(
                 text=f"Generated image for: {prompt}", media=image, media_model=config.extra["media_model"],
             )
-        except MediaSecurityError:
+        except (MediaSecurityError, ProviderError):
             # The provider already generated the image. Never buy it again on a download failure.
             raise
         except Exception as e:
@@ -351,23 +353,37 @@ def _image_source(item):
     return url
 
 
-def _image(item, timeout: float) -> ImageObject:
+def _image(item, config: AdvancedConfig) -> ImageObject:
     source = _image_source(item)
-    return source if isinstance(source, ImageObject) else ImageObject(_download_bytes(source, timeout))
+    return source if isinstance(source, ImageObject) else ImageObject(_download_bytes(source, config))
 
 
-async def _image_async(item, timeout: float) -> ImageObject:
+async def _image_async(item, config: AdvancedConfig) -> ImageObject:
     source = _image_source(item)
-    return source if isinstance(source, ImageObject) else ImageObject(await _download_bytes_async(source, timeout))
+    if isinstance(source, ImageObject):
+        return source
+    await before_redispatch()
+    return ImageObject(await _download_bytes_async(source, config))
 
 
-def _download_bytes(url: str, timeout: float = 30.0) -> bytes:
-    from ..media_security import MediaPolicy, download_media
-    policy = MediaPolicy(timeout=timeout, allowed_mime_types={"image/png", "image/jpeg", "image/webp", "image/gif"})
-    return download_media(url, policy)
+def _download_bytes(url: str, config: AdvancedConfig, cancelled: Optional[Event] = None) -> bytes:
+    from ..media_security import MediaPolicy, _download_media
+
+    budget = getattr(config, "_budget", None)
+    policy = MediaPolicy(
+        timeout=config.extra.get("timeout", 30.0),
+        allowed_mime_types={"image/png", "image/jpeg", "image/webp", "image/gif"},
+    )
+    return _download_media(url, policy, deadline=budget.deadline if budget is not None else None, cancelled=cancelled)
 
 
-async def _download_bytes_async(url: str, timeout: float = 30.0) -> bytes:
+async def _download_bytes_async(url: str, config: AdvancedConfig) -> bytes:
     import asyncio
 
-    return await asyncio.to_thread(_download_bytes, url, timeout)
+    cancelled = Event()
+    try:
+        return await asyncio.to_thread(_download_bytes, url, config, cancelled)
+    except asyncio.CancelledError:
+        # A blocking read can finish, but the worker should not request another chunk.
+        cancelled.set()
+        raise

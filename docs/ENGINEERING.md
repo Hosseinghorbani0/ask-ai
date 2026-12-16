@@ -98,9 +98,15 @@ A truncated PNG reported 4,294,967,295 pixels per side. The parser now checks th
 
 A separate local comparison against Pillow 13 and Python wave matched 200 encoded images and 320 PCM files. 31,340 prefix checks either returned the original dimensions from a complete header or left the missing metadata unknown. Reproduce the main cases with `python -m pytest tests/test_image_metadata.py tests/test_wav_metadata.py`. The optional encoder checks skip if Pillow is absent.
 
+### Fetching a generated image
+
+A controlled SDK reply arrived after 7 s of a 10 s total timeout. HTTPX still received a 10 s read timeout. Even replies at the cutoff started a GET. This reproduced on OpenAI, Azure and OpenRouter in both modes. The [transport tests](../tests/test_sdk_transport.py) now inspect the timeout at the HTTP boundary and count generation POSTs separately. The download uses the original monotonic deadline, including time in a worker queue. [HTTPX read timeouts](https://www.python-httpx.org/advanced/timeouts/) apply between reads, so check the deadline between chunks as well.
+
+A cancelled caller could leave the worker reading more chunks. Signal that worker and close its response at the next checkpoint. An already blocking read or DNS call may still finish late. A synthetic 403 also included the signed URL in the exception chain. Retain the status while suppressing transport text in the displayed traceback. This does not change third-party logging. See [download lifecycle tests](../tests/test_media_security.py).
+
 ### Continuation
 
-- Local CPython 3.13.5 passed 983 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
+- Local CPython 3.13.5 passed 1,010 tests with 91% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). One expected warning covers deprecated `safe_mode`. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
-- Check whether a URL download after successful image generation receives the remaining call time and stops when the deadline has already passed. Verify that cancellation and download failures never start another generation. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
+- Measure whether queued session turns spend their total timeout while a prior turn holds the session lock. Check cancellation, streaming and history isolation before changing the locking code. Use synthetic data, controlled transports and release-specific SDK evidence. Prioritize reproducible user impact over increasing coverage alone.
 - Check new user feedback and provider SDK changes before committing to that order. The product has no background analytics. Treat adoption and performance claims as hypotheses until supported by evidence.

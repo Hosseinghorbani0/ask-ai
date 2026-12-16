@@ -386,3 +386,118 @@ def test_media_download_connects_only_to_the_validated_dns_address(
     assert requested_urls == ["https://media.example/image.png"]
     assert connection_hosts == ["93.184.216.34"]
     assert dns_calls == ["media.example"]
+
+
+def test_http_error_does_not_print_signed_url(monkeypatch):
+    import traceback
+
+    import httpx
+
+    def denied(request):
+        return httpx.Response(403)
+
+    monkeypatch.setattr(
+        "ask_ai.media_security._create_pinned_transport",
+        lambda *_: httpx.MockTransport(denied),
+    )
+    url = "https://media.example/file.png?signature=private-test-value"
+    with pytest.raises(MediaSecurityError) as caught:
+        download_media(url)
+    assert "403" in str(caught.value)
+    assert "private-test-value" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("expiry", ["queue", "dns", "headers", "body"])
+def test_expired_asset_stops_at_next_boundary_and_closes(expiry, monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from ask_ai import ProviderTimeoutError
+    from ask_ai.media_security import _download_media
+
+    actions = []
+    now = 100.0
+
+    def enter(stage):
+        nonlocal now
+        actions.append(stage)
+        if stage == expiry:
+            now = 110.0
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            enter("body")
+            yield b"first"
+            pytest.fail("read past the deadline")
+
+        def close(self):
+            actions.append("close")
+
+    def get(request):
+        enter("headers")
+        return httpx.Response(200, stream=Body())
+
+    def resolve(*args, **kwargs):
+        enter("dns")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+    monkeypatch.setattr("ask_ai._dispatch.time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr("ask_ai.media_security._create_pinned_transport", lambda *_: httpx.MockTransport(get))
+    enter("queue")
+    with pytest.raises(ProviderTimeoutError):
+        _download_media("https://media.example/test.png", MediaPolicy(), deadline=110)
+    stages = ["queue", "dns", "headers", "body"]
+    expected = stages[: stages.index(expiry) + 1]
+    if expiry in ("headers", "body"):
+        expected.append("close")
+    assert actions == expected
+
+
+def test_cancel_in_flight_download_stops_before_next_read(monkeypatch):
+    import asyncio
+    import threading
+
+    import httpx
+
+    from ask_ai import AdvancedConfig
+    from ask_ai.providers.openai_provider import _download_bytes_async
+
+    reads = []
+    release = threading.Event()
+    closed = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+
+        class Body(httpx.SyncByteStream):
+            def __iter__(self):
+                reads.append(1)
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(5):
+                    raise AssertionError("reader was not released")
+                yield b"\x89PNG\r\n\x1a\n"
+                reads.append(2)
+                yield b"second"
+
+            def close(self):
+                closed.set()
+
+        def get(request):
+            return httpx.Response(200, stream=Body(), headers={"Content-Type": "image/png"})
+
+        monkeypatch.setattr("ask_ai.media_security._create_pinned_transport", lambda *_: httpx.MockTransport(get))
+        task = asyncio.create_task(_download_bytes_async("https://media.example/file.png", AdvancedConfig()))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(run())
+    assert closed.is_set()
+    assert reads == [1]

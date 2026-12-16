@@ -83,11 +83,11 @@ class OpenRouterProvider(OpenAIProvider):
             )
             response.raise_for_status()
             data = response.json()
-            image = _image(data["data"][0], config.extra.get("timeout", 30.0))
+            image = _image(data["data"][0], config)
             return Response(
                 text=f"Generated image via OpenRouter ({model}) for: {prompt}", media=image, media_model=model,
             )
-        except MediaSecurityError:
+        except (MediaSecurityError, ProviderError):
             # The provider already generated the image. Never buy it again on a download failure.
             raise
         except Exception as e:
@@ -121,11 +121,11 @@ class OpenRouterProvider(OpenAIProvider):
                 )
                 response.raise_for_status()
                 data = response.json()
-            image = await _image_async(data["data"][0], config.extra.get("timeout", 30.0))
+            image = await _image_async(data["data"][0], config)
             return Response(
                 text=f"Generated image via OpenRouter ({model}) for: {prompt}", media=image, media_model=model,
             )
-        except MediaSecurityError:
+        except (MediaSecurityError, ProviderError):
             # The provider already generated the image. Never buy it again on a download failure.
             raise
         except Exception as e:

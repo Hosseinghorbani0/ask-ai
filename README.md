@@ -269,6 +269,8 @@ On the development branch, `ImageObject.dimensions` can read PNG, GIF, BMP, JPEG
 
 In Python, `result.media.save(path)` can overwrite the supplied path. To require a new file, open it with `"xb"` and pass the binary stream to `save`. AskAI flushes the stream and leaves it open for the caller. If a write fails, discard any partial output before using it.
 
+On the development branch, downloads of generated images share the call's `total_timeout`. If generation uses 7 of 10 seconds, the download gets at most 3 seconds of remaining time. A blocking DNS lookup or socket read may finish late. Async cancellation signals the worker to stop at the next checkpoint. AskAI omits signed URLs from its HTTP download errors. Check your application's own HTTP logging before handling private links.
+
 Secure media downloads require the optional `httpx` extra. By default, downloads require HTTPS, reject redirects and non-public DNS results, and enforce a 25 MiB limit and 30-second timeout. Replace the example URL and host below with an image URL and host you trust.
 
 ```python

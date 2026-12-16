@@ -135,6 +135,9 @@ def wire(monkeypatch):
                 self.close()
 
         def handle(request):
+            if request.method == "GET" and hasattr(state, "on_download"):
+                state.on_download(request)
+                return http.Response(200, headers={"Content-Type": "image/png"}, content=b"\x89PNG\r\n\x1a\n")
             data = json.loads(request.content)
             state.requests.append((request.url.path, data))
             if state.replies:
@@ -850,4 +853,80 @@ def test_cancel_before_another_generation_does_not_reach_transport(mode, wire):
                 await task
 
     asyncio.run(run())
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [OpenAI, Azure, OpenRouter])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("elapsed, timeout, expected", [(7, 30, 3), (7, 2, 2), (10, 30, None)])
+def test_generated_asset_uses_only_remaining_time(kind, asynchronous, elapsed, timeout, expected, wire, monkeypatch):
+    from ask_ai import ProviderTimeoutError
+
+    now = 100.0
+    clock = SimpleNamespace(
+        monotonic=lambda: now, perf_counter=lambda: now, sleep=lambda _: pytest.fail("unexpected retry")
+    )
+    for module in ("base", "_dispatch", "_budget"):
+        monkeypatch.setattr(f"ask_ai.{module}.time", clock)
+
+    def after_generation(status):
+        nonlocal now
+        now += elapsed
+
+    downloads = []
+
+    def download(request):
+        downloads.append(request.extensions["timeout"]["read"])
+
+    wire.on_reply = after_generation
+    wire.on_download = download
+    wire.replies.append((200, {}, {"created": 1, "data": [{"url": "https://cdn.example.test/asset.png"}]}))
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+
+    async def run():
+        async with client_for(kind) as ai, client_for(kind) as backup:
+            opts = dict(
+                output_type="image",
+                media_model="fixture",
+                providers=[ai, backup],
+                retry=1,
+                timeout=timeout,
+                total_timeout=10,
+            )
+            return await ai.ask_async("draw", **opts) if asynchronous else ai.ask("draw", **opts)
+
+    if expected is None:
+        with pytest.raises(ProviderTimeoutError):
+            asyncio.run(run())
+        assert not downloads
+    else:
+        assert asyncio.run(run()).media.format == "png"
+        assert downloads == [expected]
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [OpenAI, Azure, OpenRouter])
+def test_cancel_before_generated_asset_download(kind, wire, monkeypatch):
+    downloads = []
+
+    async def download(url, timeout):
+        downloads.append(timeout)
+        return b"\x89PNG\r\n\x1a\n"
+
+    wire.replies.append((200, {}, {"created": 1, "data": [{"url": "https://cdn.example.test/asset.png"}]}))
+    monkeypatch.setattr("ask_ai.providers.openai_provider._download_bytes_async", download)
+
+    async def run():
+        async with client_for(kind) as ai:
+            task = asyncio.create_task(ai.ask_async("draw", output_type="image", media_model="fixture"))
+            wire.on_reply = lambda _: task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())
+    assert not downloads
     assert len(wire.requests) == 1
