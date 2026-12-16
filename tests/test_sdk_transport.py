@@ -447,6 +447,8 @@ def test_retry_hint_cannot_cross_deadline(kind, wire, monkeypatch):
 
     wire.kind = kind
     delays = []
+    # Advance the clock with the simulated sleeps, independent of host timer precision.
+    monkeypatch.setattr("ask_ai.base.time.monotonic", lambda: 100.0 + sum(delays))
     monkeypatch.setattr("ask_ai.base.time.sleep", delays.append)
     wire.replies.append(
         (429, {"Retry-After": "120"}, {"error": {"message": "limited", "code": 429, "status": "RESOURCE_EXHAUSTED"}})
@@ -454,7 +456,7 @@ def test_retry_hint_cannot_cross_deadline(kind, wire, monkeypatch):
     with client_for(kind) as ai, pytest.raises(ProviderTimeoutError) as caught:
         ai.ask("hello", retry=1, total_timeout=20)
     assert len(wire.requests) == 1
-    assert sum(delays) <= 20
+    assert delays == [20.0]
     assert str(caught.value.__cause__.retry_after) == "120"
 
 
