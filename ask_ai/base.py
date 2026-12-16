@@ -10,12 +10,11 @@ from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import aclosing, closing
-from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional, Union
 
-from ._budget import RequestBudget, count
+from ._budget import RequestBudget, RetryDiagnostic, count
 from ._dispatch import (
     aiter_before,
     async_fallback_client,
@@ -191,9 +190,6 @@ class BaseProvider:
         self.persona = persona
         self.config = AdvancedConfig(**kwargs)
         self._middleware: list[Observability] = []
-        self._retry_count_var = ContextVar(
-            f"ask_ai_retry_count_{id(self)}", default=None
-        )
         self._async_client_loop_ref = None
 
     @staticmethod
@@ -246,22 +242,17 @@ class BaseProvider:
 
     @property
     def _retry_count(self) -> int:
-        retry_count_var = getattr(self, "_retry_count_var", None)
-        retry_count = retry_count_var.get() if retry_count_var is not None else None
-        if retry_count is not None:
-            return retry_count
-        return getattr(self, "_last_retry_count", 0)
+        diagnostic = getattr(self, "_retry_diagnostic", None)
+        return diagnostic.get() if diagnostic is not None else 0
 
     @_retry_count.setter
     def _retry_count(self, value: int) -> None:
-        retry_count_var = getattr(self, "_retry_count_var", None)
-        if retry_count_var is None:
-            retry_count_var = ContextVar(
-                f"ask_ai_retry_count_{id(self)}", default=None
-            )
-            self._retry_count_var = retry_count_var
-        retry_count_var.set(value)
-        self._last_retry_count = value
+        diagnostic = getattr(self, "_retry_diagnostic", None)
+        if diagnostic is None:
+            if not value:
+                return
+            diagnostic = self.__dict__.setdefault("_retry_diagnostic", RetryDiagnostic())
+        diagnostic.set(value)
 
     @staticmethod
     def _validate_option_names(options, allowed, strict=False):
@@ -319,12 +310,12 @@ class BaseProvider:
             middleware.emit({"type": "completed", "metadata": metadata, "response": response})
         return response
 
-    def _attach_failure_metadata(self, error: Exception, started_at: float) -> None:
+    def _attach_failure_metadata(self, error: Exception, started_at: float, retry_count: int) -> None:
         metadata = ResponseMetadata(
             provider=self.__class__.__name__,
             model=self.model,
             latency_ms=(time.perf_counter() - started_at) * 1000,
-            retry_count=getattr(self, "_retry_count", 0),
+            retry_count=retry_count,
             failure_reason=type(error).__name__,
         )
         for middleware in getattr(self, "_middleware", []):
@@ -367,7 +358,6 @@ class BaseProvider:
         if validation_retries < 0:
             raise ValueError("validation_retries must be non-negative.")
         request_messages = messages
-        retry_count = 0
         deadline = self._create_deadline(config)
         try:
             for attempt in range(validation_retries + 1):
@@ -386,10 +376,8 @@ class BaseProvider:
                         if option in config.extra
                     }
                 )
-                retry_count += getattr(self, "_retry_count", 0)
-                self._retry_count = 0
                 if response_model is None:
-                    return self._attach_metadata(response, started_at, retry_count)
+                    return self._attach_metadata(response, started_at, config._retry_count)
                 response.response_model = response_model
                 try:
                     response.parsed
@@ -398,11 +386,10 @@ class BaseProvider:
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
-                    return self._attach_metadata(response, started_at, retry_count)
+                    return self._attach_metadata(response, started_at, config._retry_count)
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
-            self._retry_count = retry_count + getattr(self, "_retry_count", 0)
-            self._attach_failure_metadata(error, started_at)
+            self._attach_failure_metadata(error, started_at, config._retry_count)
             raise
 
     async def _execute_response_async(
@@ -418,7 +405,6 @@ class BaseProvider:
         if validation_retries < 0:
             raise ValueError("validation_retries must be non-negative.")
         request_messages = messages
-        retry_count = 0
         deadline = self._create_deadline(config)
         try:
             for attempt in range(validation_retries + 1):
@@ -437,10 +423,8 @@ class BaseProvider:
                         if option in config.extra
                     }
                 )
-                retry_count += getattr(self, "_retry_count", 0)
-                self._retry_count = 0
                 if response_model is None:
-                    return self._attach_metadata(response, started_at, retry_count)
+                    return self._attach_metadata(response, started_at, config._retry_count)
                 response.response_model = response_model
                 try:
                     response.parsed
@@ -449,11 +433,10 @@ class BaseProvider:
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
                 else:
-                    return self._attach_metadata(response, started_at, retry_count)
+                    return self._attach_metadata(response, started_at, config._retry_count)
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
-            self._retry_count = retry_count + getattr(self, "_retry_count", 0)
-            self._attach_failure_metadata(error, started_at)
+            self._attach_failure_metadata(error, started_at, config._retry_count)
             raise
 
     def _get_api_key_env_var(self) -> str:
@@ -997,10 +980,12 @@ class BaseProvider:
         return config is None or config._budget is None or config._budget.available
 
     @staticmethod
-    def _charge_attempt(config: AdvancedConfig, deadline: Optional[float]) -> None:
+    def _charge_attempt(config: AdvancedConfig, deadline: Optional[float], attempts: int) -> None:
         if config._budget is not None:
             config._budget.deadline = deadline
             config._budget.charge()
+            if attempts:
+                config._budget.retry_count += 1
 
     @staticmethod
     def _apply_deadline(config: AdvancedConfig, deadline: Optional[float]) -> float:
@@ -1067,7 +1052,7 @@ class BaseProvider:
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
-                    self._charge_attempt(config, deadline)
+                    self._charge_attempt(config, deadline, attempts)
                 with closing(iter_before(iterator_factory(), deadline)) as stream:
                     for item in stream:
                         emitted = True
@@ -1080,7 +1065,6 @@ class BaseProvider:
                 if emitted or attempts >= retry or not self._can_attempt(config) or not self._is_retryable_error(error):
                     raise
                 attempts += 1
-                self._retry_count = attempts
                 delay = _retry_delay(error, attempts)
                 logger.warning(
                     "Transient streaming error (%s). Retrying in %.1fs... (%d/%d)",
@@ -1114,7 +1098,7 @@ class BaseProvider:
             try:
                 if config is not None:
                     self._apply_deadline(config, deadline)
-                    self._charge_attempt(config, deadline)
+                    self._charge_attempt(config, deadline, attempts)
                 async with aclosing(aiter_before(iterator_factory(), deadline)) as stream:
                     async for item in stream:
                         emitted = True
@@ -1127,7 +1111,6 @@ class BaseProvider:
                 if emitted or attempts >= retry or not self._can_attempt(config) or not self._is_retryable_error(error):
                     raise
                 attempts += 1
-                self._retry_count = attempts
                 delay = _retry_delay(error, attempts)
                 logger.warning(
                     "Transient async streaming error (%s). Retrying in %.1fs... (%d/%d)",
@@ -1164,7 +1147,7 @@ class BaseProvider:
         while attempts <= retry:
             try:
                 self._apply_deadline(config, deadline)
-                self._charge_attempt(config, deadline)
+                self._charge_attempt(config, deadline, attempts)
                 response = func(messages, config, output_type)
                 self._apply_deadline(config, deadline)
                 self._retry_count = attempts
@@ -1173,7 +1156,6 @@ class BaseProvider:
                 last_error = e
                 if self._is_retryable_error(e) and attempts < retry and self._can_attempt(config):
                     attempts += 1
-                    self._retry_count = attempts
                     delay = _retry_delay(e, attempts)
                     logger.warning(
                         "Transient error (%s). Retrying in %.1fs... (%d/%d)",
@@ -1214,7 +1196,7 @@ class BaseProvider:
         while attempts <= retry:
             try:
                 self._apply_deadline(config, deadline)
-                self._charge_attempt(config, deadline)
+                self._charge_attempt(config, deadline, attempts)
                 response = await await_before(lambda: func(messages, config, output_type), deadline)
                 self._retry_count = attempts
                 return response
@@ -1223,7 +1205,6 @@ class BaseProvider:
                 last_error = e
                 if self._is_retryable_error(e) and attempts < retry and self._can_attempt(config):
                     attempts += 1
-                    self._retry_count = attempts
                     delay = _retry_delay(e, attempts)
                     logger.warning(
                         "Transient error (%s). Retrying in %.1fs... (%d/%d)",

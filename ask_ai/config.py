@@ -57,6 +57,10 @@ class AdvancedConfig:
     """
     _budget: Optional[RequestBudget] = None
 
+    @property
+    def _retry_count(self) -> int:
+        return self._budget.retry_count if self._budget is not None else 0
+
     def __init__(
         self,
         temperature: Optional[float] = None,

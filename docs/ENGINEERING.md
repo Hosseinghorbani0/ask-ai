@@ -35,3 +35,11 @@ In a local asyncio probe, an external adapter that slept for 150 ms exceeded a 2
 - [Dispatch tests](../tests/test_dispatch.py) cover ordinary calls, early exit, cleanup failures and blocked async adapters. Real providers may continue billing after a local cancellation.
 
 The cold-start work also addresses a [recurring developer concern](https://github.com/BerriAI/litellm/issues/7605). We have not measured competitor performance or production throughput.
+
+### Deadlines on coarse clocks and retry accounting
+
+The first Linux run passed, but three Windows 3.11 tests caught raw timeouts and accepted late results. [Asyncio callbacks can run one clock tick early](https://docs.python.org/3/library/asyncio-eventloop.html#asyncio.loop.call_at). Pad only the cancellation timer by one clock resolution. The absolute acceptance deadline remains unchanged. Tests simulate both propagated and suppressed cancellation on a coarse clock.
+
+A single process issuing 1,000 calls on short-lived offline providers added 1,000 keys to `copy_context()` at 2550b5e, even after garbage collection. After the change it added zero. This was retention of [context variables](https://docs.python.org/3/library/contextvars.html#contextvars.ContextVar), not evidence that entire clients or prompts were retained.
+
+Each request budget now counts transport retries at dispatch. A backoff interrupted before dispatch adds zero. Schema fallback and validation consume attempts separately. A nested request must never overwrite a parent request's metadata. The private last-call diagnostic uses a single context variable with weak keys and copy-on-write isolation. See [retry regression tests](../tests/test_retry_accounting.py).

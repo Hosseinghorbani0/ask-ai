@@ -123,7 +123,7 @@ class ConversationSession:
             self.provider._attach_metadata(
                 Response(text="".join(chunks)),
                 started_at,
-                getattr(self.provider, "_retry_count", 0),
+                config._retry_count,
             )
             self._trim()
 
@@ -150,6 +150,6 @@ class ConversationSession:
             self.provider._attach_metadata(
                 Response(text="".join(chunks)),
                 started_at,
-                getattr(self.provider, "_retry_count", 0),
+                config._retry_count,
             )
             self._trim()
