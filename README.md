@@ -363,6 +363,10 @@ with OpenAI() as client:
             raise event.error
 ```
 
+For structured requests on the development branch, `metadata.usage` describes the final response. On a refusal or a validation failure, inspect the `failed` event's metadata. A missing count means unknown. Failed events have no cost estimate.
+
+`metadata.prior_validation_usage` contains one entry for each earlier response rejected for local schema correction, oldest first. For example, if the first response used 12 tokens and the correction used 8, the tuple holds the 12-token record and `metadata.usage` holds the 8-token record. An entry can be `None` or have missing fields. The tuple excludes network retries, native schema rejections and other providers. It is empty on a first-pass success.
+
 Pricing uses input and output rates per million tokens keyed by model. Both rates and both token counts are required. Unknown prices or counts leave `estimated_cost` as `None`. The estimate covers the reported generation only. It excludes prior attempts and any special provider pricing.
 
 Typed stream hooks receive completion metadata or a failure category. They omit text, tool arguments and exception messages. Stopping early does not emit a completion. Direct text streams yield chunks without accumulating a response for telemetry. Ordinary calls and session completion hooks can include a full `response`. Log only the fields you need. Hook exceptions are isolated from the request path.

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         ResponseMetadata,
         StreamEvent,
         TextDelta,
+        Usage,
     )
 
     def sync_example(provider: OpenAI) -> None:
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
                         assert_type(event.response.finish_reason, str | None)
                         if event.response.metadata is not None:
                             assert_type(event.response.metadata, ResponseMetadata)
+                            assert_type(event.response.metadata.prior_validation_usage, tuple[Usage | None, ...])
 
     async def async_example(provider: OpenAI) -> None:
         async with provider as client:

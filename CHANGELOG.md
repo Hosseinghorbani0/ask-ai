@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report token usage for structured validation failures and refusals when available. Keep earlier rejected responses in `ResponseMetadata.prior_validation_usage`. Existing cost estimates still cover only the final successful response.
 - Keep calculated attempt timeouts and retry waits within `total_timeout` when a monotonic clock reading rounds up during deadline calculation.
 - Keep Azure streaming text, usage and finish reasons intact when filter annotations arrive without a delta.
 - Stop structured requests on explicit refusals, content blocks and tool-only replies. Preserve validation retries for ordinary invalid JSON.

@@ -207,8 +207,9 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = self.client.models.generate_content(**request)
-            check_structured_result(response, config)
-            return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
+            usage = self._usage(response)
+            check_structured_result(response, config, usage)
+            return Response(text=response.text or "", usage=usage, finish_reason=finish_reason(response))
         except StructuredValidationError:
             raise
         except Exception as e:
@@ -297,8 +298,9 @@ class GoogleProvider(BaseProvider):
                 )
             else:
                 response = await self.client.aio.models.generate_content(**request)
-            check_structured_result(response, config)
-            return Response(text=response.text or "", usage=self._usage(response), finish_reason=finish_reason(response))
+            usage = self._usage(response)
+            check_structured_result(response, config, usage)
+            return Response(text=response.text or "", usage=usage, finish_reason=finish_reason(response))
         except StructuredValidationError:
             raise
         except Exception as e:

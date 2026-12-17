@@ -104,16 +104,14 @@ class GroqProvider(BaseProvider):
                 )
             else:
                 response = self.client.chat.completions.create(**kwargs)
-            check_structured_result(response, config)
+            usage = usage_from_fields(
+                getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
+            )
+            check_structured_result(response, config, usage)
             return Response(
                 text=response.choices[0].message.content or "",
                 finish_reason=finish_reason(response),
-                usage=usage_from_fields(
-                    getattr(response, "usage", None),
-                    "prompt_tokens",
-                    "completion_tokens",
-                    "total_tokens",
-                ),
+                usage=usage,
             )
         except StructuredValidationError:
             raise
@@ -187,16 +185,14 @@ class GroqProvider(BaseProvider):
                 )
             else:
                 response = await self.async_client.chat.completions.create(**kwargs)
-            check_structured_result(response, config)
+            usage = usage_from_fields(
+                getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
+            )
+            check_structured_result(response, config, usage)
             return Response(
                 text=response.choices[0].message.content or "",
                 finish_reason=finish_reason(response),
-                usage=usage_from_fields(
-                    getattr(response, "usage", None),
-                    "prompt_tokens",
-                    "completion_tokens",
-                    "total_tokens",
-                ),
+                usage=usage,
             )
         except StructuredValidationError:
             raise

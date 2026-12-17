@@ -126,15 +126,14 @@ class AnthropicProvider(BaseProvider):
             else:
                 response = self.client.messages.create(**kwargs)
 
-            check_structured_result(response, config)
+            usage = usage_from_fields(getattr(response, "usage", None), "input_tokens", "output_tokens")
+            check_structured_result(response, config, usage)
             text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
                 text=text_content,
                 finish_reason=finish_reason(response),
-                usage=usage_from_fields(
-                    getattr(response, "usage", None), "input_tokens", "output_tokens"
-                ),
+                usage=usage,
             )
         except StructuredValidationError:
             raise
@@ -191,15 +190,14 @@ class AnthropicProvider(BaseProvider):
             else:
                 response = await self.async_client.messages.create(**kwargs)
 
-            check_structured_result(response, config)
+            usage = usage_from_fields(getattr(response, "usage", None), "input_tokens", "output_tokens")
+            check_structured_result(response, config, usage)
             text_content = "".join(getattr(part, "text", "") for part in response.content or [])
 
             return Response(
                 text=text_content,
                 finish_reason=finish_reason(response),
-                usage=usage_from_fields(
-                    getattr(response, "usage", None), "input_tokens", "output_tokens"
-                ),
+                usage=usage,
             )
         except StructuredValidationError:
             raise

@@ -106,11 +106,12 @@ class OpenAIProvider(BaseProvider):
                 )
             else:
                 response = self.client.chat.completions.create(**native_kwargs)
-            check_structured_result(response, config)
-            result = self._process_chat_response(response, messages, config)
-            result.usage = usage_from_fields(
+            usage = usage_from_fields(
                 getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
             )
+            check_structured_result(response, config, usage)
+            result = self._process_chat_response(response, messages, config)
+            result.usage = usage
             return result
         except StructuredValidationError:
             raise
@@ -188,11 +189,12 @@ class OpenAIProvider(BaseProvider):
                 )
             else:
                 response = await self.async_client.chat.completions.create(**native_kwargs)
-            check_structured_result(response, config)
-            result = self._process_chat_response(response, messages, config)
-            result.usage = usage_from_fields(
+            usage = usage_from_fields(
                 getattr(response, "usage", None), "prompt_tokens", "completion_tokens", "total_tokens"
             )
+            check_structured_result(response, config, usage)
+            result = self._process_chat_response(response, messages, config)
+            result.usage = usage
             return result
         except StructuredValidationError:
             raise

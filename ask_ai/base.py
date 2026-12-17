@@ -332,7 +332,8 @@ class BaseProvider:
         return self.declared_capabilities
 
     def _attach_metadata(
-        self, response: Response, started_at: float, retry_count: int, *, stream: bool = False
+        self, response: Response, started_at: float, retry_count: int, *, stream: bool = False,
+        prior_validation_usage: tuple[Optional[Usage], ...] = (),
     ) -> Response:
         usage = getattr(response, "usage", None)
         if isinstance(usage, dict):
@@ -344,6 +345,7 @@ class BaseProvider:
             latency_ms=(time.perf_counter() - started_at) * 1000,
             retry_count=retry_count,
             usage=usage,
+            prior_validation_usage=prior_validation_usage,
             estimated_cost=None,
         )
         response.metadata = metadata
@@ -364,13 +366,18 @@ class BaseProvider:
             _emit(middleware, event)
         return response
 
-    def _attach_failure_metadata(self, error: Exception, started_at: float, retry_count: int) -> None:
+    def _attach_failure_metadata(
+        self, error: Exception, started_at: float, retry_count: int, *,
+        prior_validation_usage: tuple[Optional[Usage], ...] = (),
+    ) -> None:
         metadata = ResponseMetadata(
             provider=self.__class__.__name__,
             model=self.model,
             latency_ms=(time.perf_counter() - started_at) * 1000,
             retry_count=retry_count,
             failure_reason=type(error).__name__,
+            usage=error._usage if isinstance(error, StructuredValidationError) else None,
+            prior_validation_usage=prior_validation_usage,
         )
         for middleware in getattr(self, "_middleware", []):
             _emit(
@@ -429,6 +436,7 @@ class BaseProvider:
         if validation_retries < 0:
             raise ValueError("validation_retries must be non-negative.")
         request_messages = messages
+        prior: list[Optional[Usage]] = []
         deadline = self._create_deadline(config)
         try:
             for attempt in range(validation_retries + 1):
@@ -454,15 +462,22 @@ class BaseProvider:
                     response.parsed
                 except StructuredValidationError as error:
                     check_deadline(deadline)
+                    usage = usage_from_fields(response.usage, "input_tokens", "output_tokens", "total_tokens")
                     if attempt == validation_retries or not self._can_attempt(config):
+                        error._usage = usage
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
+                    prior.append(usage)
                 else:
                     check_deadline(deadline)
-                    return self._attach_metadata(response, started_at, config._retry_count)
+                    return self._attach_metadata(
+                        response, started_at, config._retry_count, prior_validation_usage=tuple(prior)
+                    )
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
-            self._attach_failure_metadata(error, started_at, config._retry_count)
+            self._attach_failure_metadata(
+                error, started_at, config._retry_count, prior_validation_usage=tuple(prior)
+            )
             raise
 
     async def _execute_response_async(
@@ -478,6 +493,7 @@ class BaseProvider:
         if validation_retries < 0:
             raise ValueError("validation_retries must be non-negative.")
         request_messages = messages
+        prior: list[Optional[Usage]] = []
         deadline = self._create_deadline(config)
         try:
             for attempt in range(validation_retries + 1):
@@ -505,15 +521,22 @@ class BaseProvider:
                     response.parsed
                 except StructuredValidationError as error:
                     check_deadline(deadline)
+                    usage = usage_from_fields(response.usage, "input_tokens", "output_tokens", "total_tokens")
                     if attempt == validation_retries or not self._can_attempt(config):
+                        error._usage = usage
                         raise
                     request_messages = self._validation_retry_messages(messages, response, error)
+                    prior.append(usage)
                 else:
                     check_deadline(deadline)
-                    return self._attach_metadata(response, started_at, config._retry_count)
+                    return self._attach_metadata(
+                        response, started_at, config._retry_count, prior_validation_usage=tuple(prior)
+                    )
             raise RuntimeError("Structured validation retry loop exited unexpectedly.")
         except Exception as error:
-            self._attach_failure_metadata(error, started_at, config._retry_count)
+            self._attach_failure_metadata(
+                error, started_at, config._retry_count, prior_validation_usage=tuple(prior)
+            )
             raise
 
     def _get_api_key_env_var(self) -> str:

@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from ..config import AdvancedConfig
 from ..exceptions import ProviderError, StructuredValidationError
+from ..observability import Usage
 
 
 def finish_reason(result: Any) -> Optional[str]:
@@ -15,23 +16,28 @@ def finish_reason(result: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
-def check_structured_result(result: Any, config: AdvancedConfig) -> None:
+def check_structured_result(result: Any, config: AdvancedConfig, usage: Optional[Usage]) -> None:
     """Stop explicit terminal outcomes before local parsing can schedule a correction."""
     if config.extra.get("response_model") is None:
         return
+
+    def rejected(message: str) -> StructuredValidationError:
+        error = StructuredValidationError(message)
+        error._usage = usage
+        return error
 
     reason = finish_reason(result)
     choices = getattr(result, "choices", None)
     message = getattr(choices[0], "message", None) if choices else None
     if reason == "refusal" or getattr(message, "refusal", None):
-        raise StructuredValidationError("Provider declined the structured response.")
+        raise rejected("Provider declined the structured response.")
 
     candidates = getattr(result, "candidates", None)
     feedback = getattr(result, "prompt_feedback", None)
     block = getattr(feedback, "block_reason", None)
     blocked = {"content_filter", "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "MODEL_ARMOR"}
     if reason in blocked or (not candidates and block and block != "BLOCKED_REASON_UNSPECIFIED"):
-        raise StructuredValidationError("Provider blocked the structured response.")
+        raise rejected("Provider blocked the structured response.")
 
     # Gemini can finish with STOP and only a function call. Inspect parts before
     # accessing .text, which discards non-text parts and can emit a warning.
@@ -44,7 +50,7 @@ def check_structured_result(result: Any, config: AdvancedConfig) -> None:
     if reason in {"tool_calls", "function_call", "tool_use"} or function_only or (
         chat_tool and not getattr(message, "content", None)
     ):
-        raise StructuredValidationError("Provider requested a tool instead of a structured response.")
+        raise rejected("Provider requested a tool instead of a structured response.")
 
 
 def _unavailable(extra: str) -> ProviderError:

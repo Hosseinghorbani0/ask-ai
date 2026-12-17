@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 from typing import Optional, Union
 
+from .observability import Usage
+
 _RetryHint = Optional[Union[str, float]]
 
 
@@ -82,7 +84,8 @@ class AskAIParsingError(AskAIError):
 
 class StructuredValidationError(AskAIParsingError):
     """Raised when structured output does not match the requested schema."""
-    pass
+
+    _usage: Optional[Usage] = None
 
 
 class StreamNotSupportedError(AskAIError):

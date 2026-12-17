@@ -49,6 +49,8 @@ class ResponseMetadata:
     usage: Optional[Usage] = None
     estimated_cost: Optional[float] = None
     failure_reason: Optional[str] = None
+    # One entry per response rejected before a local validation retry.
+    prior_validation_usage: tuple[Optional[Usage], ...] = ()
 
 
 class Observability:
