@@ -55,6 +55,15 @@ DEFAULT_RETRY_COUNT = 2
 MAX_RETRY_DELAY = 30.0
 
 
+def _validate_stream_output(options: dict[str, Any], validation_retries: int) -> None:
+    if (
+        options.get("response_model") is not None
+        or validation_retries
+        or options.get("output_type") in ("image", "audio")
+    ):
+        raise NotImplementedError("Structured or media output is not supported for streaming.")
+
+
 def _retry_seconds(value: Any, *, milliseconds: bool = False) -> Optional[float]:
     if value is None or isinstance(value, bool):
         return None
@@ -641,7 +650,9 @@ class BaseProvider:
                 emitted = False
                 try:
                     with fallback_client(p) as client:
-                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        options = self._fallback_options(
+                            fallback_options, fallback_deadline, retry, client, streaming=True
+                        )
                         source = client.ask_stream(query, **options)
                         with closing(iter_before(source, fallback_deadline, client=client)) as stream:
                             for chunk in stream:
@@ -689,7 +700,9 @@ class BaseProvider:
                 emitted = False
                 try:
                     with fallback_client(provider) as client:
-                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        options = self._fallback_options(
+                            fallback_options, fallback_deadline, retry, client, streaming=True
+                        )
                         stream_events = getattr(client, "ask_stream_events", None)
                         if not callable(stream_events):
                             raise StreamNotSupportedError(
@@ -818,7 +831,9 @@ class BaseProvider:
                 emitted = False
                 try:
                     async with async_fallback_client(p) as client:
-                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        options = self._fallback_options(
+                            fallback_options, fallback_deadline, retry, client, streaming=True
+                        )
                         source = open_async_stream(client.ask_stream_async, query, **options)
                         async with aclosing(aiter_before(source, fallback_deadline, client=client)) as stream:
                             async for chunk in stream:
@@ -870,7 +885,9 @@ class BaseProvider:
                 emitted = False
                 try:
                     async with async_fallback_client(provider) as client:
-                        options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
+                        options = self._fallback_options(
+                            fallback_options, fallback_deadline, retry, client, streaming=True
+                        )
                         stream_events = getattr(client, "ask_stream_events_async", None)
                         if not callable(stream_events):
                             raise StreamNotSupportedError(
@@ -974,8 +991,8 @@ class BaseProvider:
         structured = options.get("response_model") is not None
         retry = count(options.get("retry", DEFAULT_RETRY_COUNT), "retry")
         validation = count(options.get("validation_retries", 0), "validation_retries")
-        if streaming and (structured or validation or output_type in ("image", "audio")):
-            raise NotImplementedError("Structured or media output is not supported for streaming.")
+        if streaming:
+            _validate_stream_output(options, validation)
         if validation and not structured:
             raise ValueError("validation_retries requires response_model.")
         if structured and output_type in ("image", "audio"):
@@ -1072,17 +1089,23 @@ class BaseProvider:
         deadline: Optional[float],
         retry: int,
         provider: Any,
+        *,
+        streaming: bool = False,
     ) -> dict[str, Any]:
-        attempt_options = self._options_for_provider(provider, {**options, "retry": retry})
+        attempt_options = self._options_for_provider(provider, {**options, "retry": retry}, streaming=streaming)
         if deadline is not None:
             attempt_options["total_timeout"] = remaining(deadline)
         return attempt_options
 
     @staticmethod
-    def _options_for_provider(provider: Any, options: dict[str, Any]) -> dict[str, Any]:
+    def _options_for_provider(
+        provider: Any, options: dict[str, Any], *, streaming: bool = False,
+    ) -> dict[str, Any]:
         from .router import Router
 
         if not isinstance(provider, (BaseProvider, Router)):
+            if streaming:
+                _validate_stream_output(options, count(options.get("validation_retries", 0), "validation_retries"))
             # An external adapter is opaque. Count its dispatch and do not leak internals.
             options = dict(options)
             options.pop("_budget").charge()

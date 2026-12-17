@@ -149,7 +149,9 @@ class Router:
                 break
             emitted = False
             try:
-                options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
+                options = BaseProvider._options_for_provider(
+                    provider, self._kwargs_for_attempt(call_kwargs, deadline), streaming=True
+                )
                 source = provider.ask_stream(query, **options)
                 with closing(iter_before(source, deadline, client=provider)) as stream:
                     for chunk in stream:
@@ -175,7 +177,9 @@ class Router:
                 await before_redispatch()
             emitted = False
             try:
-                options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
+                options = BaseProvider._options_for_provider(
+                    provider, self._kwargs_for_attempt(call_kwargs, deadline), streaming=True
+                )
                 source = open_async_stream(provider.ask_stream_async, query, **options)
                 async with aclosing(aiter_before(source, deadline, client=provider)) as stream:
                     async for chunk in stream:
