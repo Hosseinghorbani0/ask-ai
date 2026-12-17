@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing, asynccontextmanager, closing, contextmanager
 from typing import Any, NamedTuple, Optional
 
-from ._dispatch import await_before, check_deadline, remaining
+from ._dispatch import await_before, check_deadline, open_async_stream, remaining
 from .base import DEFAULT_RETRY_COUNT, Response
 from .config import AdvancedConfig
 from .exceptions import ProviderTimeoutError
@@ -182,7 +182,7 @@ class ConversationSession:
             retry = config.extra.get("retry", DEFAULT_RETRY_COUNT)
             chunks = []
             async with aclosing(self.provider._aiter_with_retry(
-                lambda: self.provider._send_request_stream_async(messages, config),
+                lambda: open_async_stream(self.provider._send_request_stream_async, messages, config),
                 retry,
                 deadline=turn.deadline,
                 config=config,

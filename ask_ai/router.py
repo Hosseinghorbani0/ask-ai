@@ -13,6 +13,7 @@ from ._dispatch import (
     check_deadline,
     deadline_from,
     iter_before,
+    open_async_stream,
     remaining,
 )
 from .base import BaseProvider
@@ -175,7 +176,7 @@ class Router:
             emitted = False
             try:
                 options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
-                source = provider.ask_stream_async(query, **options)
+                source = open_async_stream(provider.ask_stream_async, query, **options)
                 async with aclosing(aiter_before(source, deadline)) as stream:
                     async for chunk in stream:
                         emitted = True

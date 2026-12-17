@@ -6,7 +6,7 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Generator, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import aclosing, closing
@@ -26,7 +26,9 @@ from ._dispatch import (
     deadline_from,
     fallback_client,
     iter_before,
+    open_async_stream,
     remaining,
+    safe_aclose,
 )
 from ._json import JSONValue as JSONValue
 from .capabilities import Capabilities
@@ -816,7 +818,7 @@ class BaseProvider:
                 try:
                     async with async_fallback_client(p) as client:
                         options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
-                        source = client.ask_stream_async(query, **options)
+                        source = open_async_stream(client.ask_stream_async, query, **options)
                         async with aclosing(aiter_before(source, fallback_deadline)) as stream:
                             async for chunk in stream:
                                 emitted = True
@@ -840,7 +842,7 @@ class BaseProvider:
         messages = self._prepare_messages(query, final_config)
         retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         async with aclosing(self._aiter_with_retry(
-            lambda: self._send_request_stream_async(messages, final_config),
+            lambda: open_async_stream(self._send_request_stream_async, messages, final_config),
             retry,
             deadline=self._create_deadline(final_config),
             config=final_config,
@@ -873,7 +875,7 @@ class BaseProvider:
                             raise StreamNotSupportedError(
                                 "Typed stream fallback requires a provider with ask_stream_events_async()."
                             )
-                        source = stream_events(query, **options)
+                        source = open_async_stream(stream_events, query, **options)
                         async with aclosing(aiter_before(source, fallback_deadline)) as stream:
                             async for event in stream:
                                 if isinstance(event, Error):
@@ -908,7 +910,7 @@ class BaseProvider:
         retry = final_config.extra.get("retry", DEFAULT_RETRY_COUNT)
         try:
             async with aclosing(self._aiter_with_retry(
-                lambda: self._send_request_stream_events_async(messages, final_config),
+                lambda: open_async_stream(self._send_request_stream_events_async, messages, final_config),
                 retry,
                 deadline=self._create_deadline(final_config),
                 config=final_config,
@@ -1440,7 +1442,12 @@ class BaseProvider:
         self, messages: list[dict[str, str]], config: AdvancedConfig
     ) -> AsyncIterator[Any]:
         index = 0
-        async with aclosing(self._send_request_stream_async(messages, config)) as stream:
-            async for chunk in stream:
+        source = open_async_stream(self._send_request_stream_async, messages, config)
+        try:
+            async for chunk in source:
                 yield TextDelta(text=chunk, index=index)
                 index += 1
+        finally:
+            # Own the original stream, never an invalid coroutine returned by a factory.
+            if isinstance(source, AsyncIterable):
+                await safe_aclose(source)

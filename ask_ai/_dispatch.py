@@ -16,6 +16,9 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import asynccontextmanager, contextmanager
+from functools import partial
+from inspect import CO_COROUTINE
+from types import FunctionType, MethodType
 from typing import Any, Optional, TypeVar
 
 from .exceptions import ProviderTimeoutError
@@ -90,7 +93,7 @@ def _close(resource: Any) -> None:
         _close_warning(resource, exc)
 
 
-async def _aclose(resource: Any) -> None:
+async def safe_aclose(resource: Any) -> None:
     try:
         await close_async_resource(resource)
     except Exception as exc:
@@ -113,6 +116,20 @@ def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Generator[_T
         _close(iterator)
 
 
+def open_async_stream(factory: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
+    """Reject native coroutine methods before they create an unowned coroutine."""
+    # A marked sync factory can return a valid iterable. Do not unwrap decorators,
+    # await a result, or close an invalid result that another task may own.
+    func: Any = factory
+    while type(func) is partial:
+        func = func.func
+    if type(func) is MethodType:
+        func = func.__func__
+    if type(func) is FunctionType and func.__code__.co_flags & CO_COROUTINE:
+        raise TypeError("An async stream must return an async iterator directly. Use yield in async def.")
+    return factory(*args, **kwargs)
+
+
 async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> AsyncGenerator[_T, None]:
     iterator = aiter(stream)
     try:
@@ -124,7 +141,7 @@ async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> 
                 return
             yield item
     finally:
-        await _aclose(iterator)
+        await safe_aclose(iterator)
 
 
 def _close_warning(client: Any, exc: Exception) -> None:
@@ -154,4 +171,4 @@ async def async_fallback_client(provider: Any) -> AsyncIterator[Any]:
     try:
         yield client
     finally:
-        await _aclose(client)
+        await safe_aclose(client)
