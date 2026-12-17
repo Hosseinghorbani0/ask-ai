@@ -248,6 +248,8 @@ asyncio.run(main())
 
 On the development branch, failures during AskAI's explicit stream cleanup for OpenAI-compatible, Groq and Google clients or during Anthropic stream context exit produce a warning with the resource and exception types. They do not trigger a new request. Errors raised inside SDK reads still follow the usual retry rules.
 
+For sync-only custom providers, AskAI runs the iterator in a worker thread when you stream asynchronously. On the development branch, an exception from the iterator's `close()` produces a warning without triggering a retry. Cancellation still propagates. If a provider blocks inside a read, the thread can stay alive until that read returns. Configure a timeout on the provider itself.
+
 Custom async stream methods must return an async iterable directly. Use `yield` in `async def` or a regular function that returns an async iterator. AskAI never awaits a stream factory result to start a generation. A native coroutine method without `yield` triggers a `TypeError` before it is called on the development branch.
 
 For typed stream fallback, pass event-capable providers directly, for example `client.ask_stream_events("Hello", providers=[primary, backup])`. `Router` currently supports plain text streams only. On the development branch, selecting a fallback without the required event method yields an `Error` containing `StreamNotSupportedError` and stops the chain.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Close sync-only custom streams in the default event adapter. Preserve cancellation and prevent cleanup errors from replaying a generation through the async worker, including in sessions.
 - Keep explicit SDK stream cleanup failures from replacing a successful response, read error or cancellation in OpenAI-compatible, Groq, Google and Anthropic adapters. Close Google streams once on early exit.
 - Prevent async stream cleanup from masking a custom provider's failure or cancellation and causing a replay. Reject native coroutine stream methods before creating an unawaited coroutine.
 - Return a typed stream error containing `StreamNotSupportedError` when a selected fallback lacks the requested event method. Preserve exceptions raised inside supported adapters.

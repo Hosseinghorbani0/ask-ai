@@ -29,6 +29,7 @@ from ._dispatch import (
     open_async_stream,
     remaining,
     safe_aclose,
+    safe_close,
 )
 from ._json import JSONValue as JSONValue
 from .capabilities import Capabilities
@@ -1368,8 +1369,12 @@ class BaseProvider:
         raise StreamNotSupportedError(f"{self.__class__.__name__} does not support streaming.")
 
     def _send_request_stream_events(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[Any]:
-        for index, chunk in enumerate(self._send_request_stream(messages, config)):
-            yield TextDelta(text=chunk, index=index)
+        iterator = iter(self._send_request_stream(messages, config))
+        try:
+            for index, chunk in enumerate(iterator):
+                yield TextDelta(text=chunk, index=index)
+        finally:
+            safe_close(iterator)
 
     async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         """Async streaming — subclasses should override for native async."""
@@ -1408,16 +1413,15 @@ class BaseProvider:
                         break
                     if not publish(("item", chunk)):
                         break
-            except Exception as error:
+            except (Exception, asyncio.CancelledError) as error:
                 failure = error
             finally:
-                close = getattr(iterator, "close", None)
-                if close is not None:
-                    try:
-                        close()
-                    except Exception as error:
-                        if failure is None:
-                            failure = error
+                # Ordinary close failures cannot authorize a retry. Forward
+                # cancellation across the thread boundary so the reader wakes.
+                try:
+                    safe_close(iterator)
+                except asyncio.CancelledError as cancelled:
+                    failure = cancelled
                 if not stop.is_set():
                     if failure is not None:
                         publish(("error", failure))
