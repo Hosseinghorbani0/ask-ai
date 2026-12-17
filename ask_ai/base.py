@@ -36,6 +36,7 @@ from .exceptions import (
     MediaTypeNotSupportedError,
     ProviderError,
     ProviderTimeoutError,
+    StreamNotSupportedError,
     StructuredValidationError,
     _retry_hints,
     safe_provider_error_label,
@@ -686,7 +687,12 @@ class BaseProvider:
                 try:
                     with fallback_client(provider) as client:
                         options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
-                        source = client.ask_stream_events(query, **options)
+                        stream_events = getattr(client, "ask_stream_events", None)
+                        if not callable(stream_events):
+                            raise StreamNotSupportedError(
+                                "Typed stream fallback requires a provider with ask_stream_events()."
+                            )
+                        source = stream_events(query, **options)
                         with closing(iter_before(source, fallback_deadline)) as stream:
                             for event in stream:
                                 if isinstance(event, Error):
@@ -862,7 +868,12 @@ class BaseProvider:
                 try:
                     async with async_fallback_client(provider) as client:
                         options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
-                        source = client.ask_stream_events_async(query, **options)
+                        stream_events = getattr(client, "ask_stream_events_async", None)
+                        if not callable(stream_events):
+                            raise StreamNotSupportedError(
+                                "Typed stream fallback requires a provider with ask_stream_events_async()."
+                            )
+                        source = stream_events(query, **options)
                         async with aclosing(aiter_before(source, fallback_deadline)) as stream:
                             async for event in stream:
                                 if isinstance(event, Error):
@@ -1352,7 +1363,6 @@ class BaseProvider:
 
     def _send_request_stream(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[str]:
         """Sync streaming — subclasses should override."""
-        from .exceptions import StreamNotSupportedError
         raise StreamNotSupportedError(f"{self.__class__.__name__} does not support streaming.")
 
     def _send_request_stream_events(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[Any]:

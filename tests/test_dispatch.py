@@ -365,3 +365,44 @@ def test_native_timeout_before_deadline_keeps_its_identity():
     with pytest.raises(asyncio.TimeoutError) as exc:
         asyncio.run(await_before(fail, time.monotonic() + 30))
     assert exc.value is failure
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("kind", ["router", "missing", "internal"])
+def test_typed_fallback_distinguishes_unsupported_streams_from_adapter_errors(asynchronous, kind):
+    from ask_ai import StreamNotSupportedError
+
+    nested, backup = Client(), Client()
+    internal = AttributeError("adapter error")
+    owned = []
+
+    class Unsupported(Client):
+        ask_stream_events = ask_stream_events_async = None
+
+        def __init__(self):
+            super().__init__()
+            owned.append(self)
+
+    class Broken(Client):
+        def ask(self, query, **options):
+            raise internal
+
+    target = {"router": Router([nested]), "missing": Unsupported, "internal": Broken()}[kind]
+    options = dict(providers=[target, backup], retry=1)
+
+    async def collect():
+        return [event async for event in Owner().ask_stream_events_async("private query", **options)]
+
+    events = asyncio.run(collect()) if asynchronous else list(Owner().ask_stream_events("private query", **options))
+    assert len(events) == 1 and isinstance(events[0], Error)
+    assert events[0].emitted_chunks == nested.calls == backup.calls == 0
+    if kind == "internal":
+        assert events[0].error is internal
+    else:
+        assert isinstance(events[0].error, StreamNotSupportedError)
+        assert "private" not in str(events[0].error)
+    if kind == "missing":
+        assert owned[0].closed == ["async" if asynchronous else "sync"]
+    if kind == "router":
+        assert dispatch("ask_stream_async" if asynchronous else "ask_stream", [target]) == "ok"
+        assert nested.calls == 1

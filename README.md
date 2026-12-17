@@ -246,6 +246,8 @@ async def main():
 asyncio.run(main())
 ```
 
+For typed stream fallback, pass event-capable providers directly, for example `client.ask_stream_events("Hello", providers=[primary, backup])`. `Router` currently supports plain text streams only. On the development branch, selecting a fallback without the required event method yields an `Error` containing `StreamNotSupportedError` and stops the chain.
+
 Typed stream events include `TextDelta`, `UsageUpdate`, `Completed`, and `Error`. `ToolCall` is exported as an event type, but current provider adapters do not emit tool-call events. Use `ask_stream_events` or `ask_stream_events_async` when event objects are preferable to text chunks. Catch cancellation and provider exceptions in the calling application as appropriate.
 
 ### Checking why a response ended

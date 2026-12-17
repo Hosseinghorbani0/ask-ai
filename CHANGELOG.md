@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Return a typed stream error containing `StreamNotSupportedError` when a selected fallback lacks the requested event method. Preserve exceptions raised inside supported adapters.
 - Preserve the last reported usage snapshot in failure metadata when a typed stream ends with an error. No cost is inferred for incomplete output.
 - Report token usage for structured validation failures and refusals when available. Keep earlier rejected responses in `ResponseMetadata.prior_validation_usage`. Existing cost estimates still cover only the final successful response.
 - Keep calculated attempt timeouts and retry waits within `total_timeout` when a monotonic clock reading rounds up during deadline calculation.
