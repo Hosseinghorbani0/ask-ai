@@ -164,3 +164,35 @@ def test_unexplained_null_delta_after_text_still_fails_without_replay(wire):
     assert isinstance(events[0], TextDelta) and events[0].text == "A"
     assert isinstance(events[-1], Error) and events[-1].emitted_chunks == 1
     assert len(wire.requests) == wire.closed == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_sdk_error_retains_last_reported_usage_only(wire, asynchronous, fallback):
+    from ask_ai import Error, Observability, Usage
+
+    frames = payload(OpenAI, True, "")
+    latest = json.loads(frames[-2].removeprefix(b"data: "))
+    latest["usage"] = {"prompt_tokens": 3, "completion_tokens": 6, "total_tokens": 9}
+    failed = sse({"error": {"message": "private reason", "type": "server_error", "code": 503}})
+    data = (frames[0], frames[-2], sse(latest), failed)
+    wire.replies.append((200, {"Content-Type": "text/event-stream"}, data))
+    observed = []
+
+    async def run():
+        async with client_for(OpenAI) as client, client_for(Groq) as other:
+            client.use(Observability(observed.append, pricing={client.model: {"input": 1, "output": 1}}))
+            opts = {"providers": [client, other]} if fallback else {}
+            if asynchronous:
+                return [e async for e in client.ask_stream_events_async("private query", retry=1, **opts)]
+            return list(client.ask_stream_events("private query", retry=1, **opts))
+
+    items = asyncio.run(run())
+    assert items[:-1] == [TextDelta("A", 0), UsageUpdate(3, 2, 5), UsageUpdate(3, 6, 9)]
+    assert isinstance(items[-1], Error) and items[-1].emitted_chunks == 1
+    assert len(wire.requests) == wire.closed == 1
+    assert len(observed) == 1 and observed[0]["type"] == "failed"
+    assert "private" not in repr(observed) and "response" not in observed[0]
+    meta = observed[0]["metadata"]
+    assert meta.usage == Usage(3, 6, 9)
+    assert meta.estimated_cost is None and meta.prior_validation_usage == ()

@@ -189,3 +189,18 @@ def test_interleaved_streams_keep_distinct_retry_counts(monkeypatch):
     assert next(first).response.metadata.retry_count == 1
     assert next(second).response.metadata.retry_count == 0
     assert client.calls == 3
+
+
+@pytest.mark.parametrize("last, expected", [
+    (UsageUpdate(input_tokens=0), Usage(input_tokens=0)),
+    (UsageUpdate(total_tokens=11), Usage(total_tokens=11)),
+    (UsageUpdate(-2, True, "private"), None),
+])
+def test_failed_stream_does_not_fill_or_leak_missing_counts(collect, last, expected):
+    hooks = []
+    error = Error(ValueError("private"), 0)
+    client = Events(UsageUpdate(2, 3, 5), last, error).use(Observability(hooks.append))
+    assert collect(client)[-1] is error
+    assert len(hooks) == 1 and "private" not in repr(hooks)
+    assert hooks[0]["metadata"].usage == expected
+    assert hooks[0]["metadata"].estimated_cost is None

@@ -348,7 +348,7 @@ with OpenAI() as client:
     print(response.metadata)
 ```
 
-On this branch, `ask_stream_events` and `ask_stream_events_async` return a final `Completed` or `Error` after dispatch. Use `Completed.response.metadata` for timing, dispatched network retries, and normalized usage. The last provider usage update is a snapshot. Adding every update can overcount tokens. Interrupted streams may have no usage data.
+On this branch, `ask_stream_events` and `ask_stream_events_async` return a final `Completed` or `Error` after dispatch. Use `Completed.response.metadata` for timing, dispatched network retries, and normalized usage. The last provider usage update is a snapshot. Adding every update can overcount tokens. If a typed stream ends in an error, the `failed` observability event keeps only the last reported snapshot. Earlier values do not fill missing fields. That snapshot may describe only part of the generation. With no usage update, usage stays `None`.
 
 ```python
 from ask_ai import Completed, Error, OpenAI, TextDelta

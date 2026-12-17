@@ -368,15 +368,19 @@ class BaseProvider:
 
     def _attach_failure_metadata(
         self, error: Exception, started_at: float, retry_count: int, *,
+        stream_usage: Optional[UsageUpdate] = None,
         prior_validation_usage: tuple[Optional[Usage], ...] = (),
     ) -> None:
+        usage = error._usage if isinstance(error, StructuredValidationError) else None
+        if stream_usage is not None:
+            usage = usage_from_fields(stream_usage, "input_tokens", "output_tokens", "total_tokens")
         metadata = ResponseMetadata(
             provider=self.__class__.__name__,
             model=self.model,
             latency_ms=(time.perf_counter() - started_at) * 1000,
             retry_count=retry_count,
             failure_reason=type(error).__name__,
-            usage=error._usage if isinstance(error, StructuredValidationError) else None,
+            usage=usage,
             prior_validation_usage=prior_validation_usage,
         )
         for middleware in getattr(self, "_middleware", []):
@@ -397,7 +401,7 @@ class BaseProvider:
     ) -> Union[Completed[Response], Error]:
         end = summary.terminal
         if isinstance(end, Error):
-            self._attach_failure_metadata(end.error, started_at, retry_count)
+            self._attach_failure_metadata(end.error, started_at, retry_count, stream_usage=summary.usage)
             return end
         response = end.response if end is not None else None
         if response is None:
