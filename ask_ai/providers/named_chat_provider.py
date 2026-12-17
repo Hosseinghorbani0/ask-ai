@@ -10,6 +10,7 @@ from .openai_compatible_provider import OpenAICompatibleProvider
 
 class _NamedChatProvider(OpenAICompatibleProvider):
     _base_url: str
+    _inherit_openai_account = False
     _use_openai_token_limit = False
     _request_stream_usage = False
 
@@ -147,3 +148,11 @@ class XAI(_NamedChatProvider):
     _base_url = "https://api.x.ai/v1"
     _api_key_env = "XAI_API_KEY"
     _token_limit_parameter = "max_completion_tokens"
+
+
+class Mistral(_NamedChatProvider):
+    """Text chat and streaming through Mistral's compatibility preview."""
+
+    provider_name = "Mistral AI"
+    _base_url = "https://api.mistral.ai/openai/v1"
+    _api_key_env = "MISTRAL_API_KEY"

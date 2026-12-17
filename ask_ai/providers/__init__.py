@@ -13,9 +13,11 @@ from .named_chat_provider import (
     DeepSeek,
     Fireworks,
     HuggingFace,
+    Mistral,
     SambaNova,
     Together,
 )
+from .ollama_provider import Ollama
 from .openai_compatible_provider import OpenAICompatibleProvider
 from .openai_provider import OpenAIProvider as OpenAI
 from .openrouter_provider import OpenRouterProvider as OpenRouter
@@ -40,4 +42,6 @@ __all__ = [
     "Bedrock",
     "DeepInfra",
     "XAI",
+    "Mistral",
+    "Ollama",
 ]

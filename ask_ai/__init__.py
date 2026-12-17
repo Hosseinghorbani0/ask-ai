@@ -44,6 +44,8 @@ from .providers import (
     Google,
     Groq,
     HuggingFace,
+    Mistral,
+    Ollama,
     OpenAI,
     OpenAICompatibleProvider,
     OpenRouter,
@@ -75,6 +77,8 @@ __all__ = [
     "Bedrock",
     "DeepInfra",
     "XAI",
+    "Mistral",
+    "Ollama",
     # Core
     "AdvancedConfig",
     "Response",

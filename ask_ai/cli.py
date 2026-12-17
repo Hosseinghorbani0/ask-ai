@@ -20,14 +20,17 @@ from . import (
     Google,
     Groq,
     HuggingFace,
+    Mistral,
+    Ollama,
     OpenAI,
     OpenRouter,
     SambaNova,
     Together,
     __version__,
 )
+from .base import BaseProvider
 
-PROVIDER_MAP = {
+PROVIDER_MAP: dict[str, type[BaseProvider]] = {
     "openai": OpenAI,
     "groq": Groq,
     "google": Google,
@@ -46,6 +49,8 @@ PROVIDER_MAP = {
     "bedrock": Bedrock,
     "deepinfra": DeepInfra,
     "xai": XAI,
+    "mistral": Mistral,
+    "ollama": Ollama,
 }
 
 
@@ -70,7 +75,8 @@ def _list_providers(selected: Optional[str], as_json: bool) -> None:
         return
     print("CLI providers and declared features (offline)")
     for name, data in providers.items():
-        print(f"{name:<11} askai-python[{data['extra']}]  {data['api_key_env']}")
+        credential = data["api_key_env"] or "no API key"
+        print(f"{name:<11} askai-python[{data['extra']}]  {credential}")
         features = data["capabilities"]
         print(" " * 12 + ", ".join(k for k, enabled in features.items() if enabled))
         if name == "azure":
@@ -80,6 +86,8 @@ def _list_providers(selected: Optional[str], as_json: bool) -> None:
             print(" " * 12 + "Set CLOUDFLARE_ACCOUNT_ID and choose a model with --model.")
         if name == "bedrock":
             print(" " * 12 + "Set AWS_REGION or AWS_DEFAULT_REGION and choose a model with --model.")
+        if name == "ollama":
+            print(" " * 12 + "Use a local Ollama server and choose an installed model with --model.")
 
 
 def main() -> None:

@@ -30,12 +30,15 @@ def test_core_only_cli_lists_every_selectable_provider_and_correct_extras():
     assert set(inventory) == set(PROVIDER_MAP)
     openai_extra = {
         "openai", "azure", "openrouter", "deepseek", "together", "fireworks", "cerebras", "nvidia", "sambanova",
-        "cloudflare", "huggingface", "cohere", "bedrock", "deepinfra", "xai",
+        "cloudflare", "huggingface", "cohere", "bedrock", "deepinfra", "xai", "mistral", "ollama",
     }
     for name, cls in PROVIDER_MAP.items():
         item = inventory[name]
         assert item["extra"] == ("openai" if name in openai_extra else name)
-        assert item["api_key_env"] == cls._get_api_key_env_var(object.__new__(cls))
+        if name == "ollama":
+            assert item["api_key_env"] == ""
+        else:
+            assert item["api_key_env"] == cls._get_api_key_env_var(object.__new__(cls))
         assert item["capabilities"] == cls.declared_capabilities.to_dict()
         assert item["capabilities"]["text"] is True
     assert inventory["azure"]["api_key_env"] == "AZURE_OPENAI_API_KEY"
@@ -50,6 +53,7 @@ def test_offline_table_supports_choosing_one_provider():
     assert "AZURE_OPENAI_ENDPOINT" in offline("--provider", "azure")
     assert "CLOUDFLARE_ACCOUNT_ID" in offline("--provider", "cloudflare")
     assert "AWS_REGION" in offline("--provider", "bedrock")
+    assert "no API key" in offline("--provider", "ollama")
 
 
 @pytest.mark.parametrize("options", [["hello"], ["--stream"], ["--temp", "0"], ["--output", "unused"]])

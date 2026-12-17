@@ -27,7 +27,9 @@ from ask_ai import (
     Groq,
     HuggingFace,
     MediaTypeNotSupportedError,
+    Mistral,
     Observability,
+    Ollama,
     OpenAI,
     OpenAICompatibleProvider,
     OpenRouter,
@@ -62,11 +64,14 @@ NAMED_CHAT = {
     ),
     DeepInfra: ("https://api.deepinfra.com/v1/openai/chat/completions", "DEEPINFRA_API_TOKEN", False),
     XAI: ("https://api.x.ai/v1/chat/completions", "XAI_API_KEY", False),
+    Mistral: ("https://api.mistral.ai/openai/v1/chat/completions", "MISTRAL_API_KEY", False),
 }
-PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT]
+PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT, Ollama]
 
 
 def client_for(kind, **kwargs):
+    if kind is Ollama:
+        return Ollama(model="fixture", **kwargs)
     if kind is Azure:
         kwargs.update(endpoint="https://azure.example.test", deployment_name="fixture")
     if kind is OpenAICompatibleProvider:
@@ -148,7 +153,9 @@ def wire(monkeypatch):
     for variable in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"):
         monkeypatch.delenv(variable, raising=False)
         monkeypatch.delenv(variable.lower(), raising=False)
-    state = SimpleNamespace(requests=[], targets=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI)
+    state = SimpleNamespace(
+        requests=[], targets=[], account_headers=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI
+    )
 
     original_connect = socket.socket.connect
 
@@ -188,6 +195,7 @@ def wire(monkeypatch):
                 state.on_download(request)
                 return http.Response(200, headers={"Content-Type": "image/png"}, content=b"\x89PNG\r\n\x1a\n")
             state.targets.append((str(request.url), request.headers.get("authorization")))
+            state.account_headers.append((request.headers.get("openai-organization"), request.headers.get("openai-project")))
             data = json.loads(request.content)
             state.requests.append((request.url.path, data))
             if state.replies:
@@ -222,8 +230,11 @@ def wire(monkeypatch):
 @pytest.mark.parametrize(
     "operation", ["ask", "ask_async", "ask_stream", "ask_stream_async", "ask_stream_events", "ask_stream_events_async"]
 )
-def test_sdk_contract(kind, operation, wire):
+def test_sdk_contract(kind, operation, wire, monkeypatch):
     wire.kind = kind
+    if kind in NAMED_CHAT or kind is Ollama:
+        monkeypatch.setenv("OPENAI_ORG_ID", "unrelated-org")
+        monkeypatch.setenv("OPENAI_PROJECT_ID", "unrelated-project")
 
     async def run():
         async with client_for(kind) as provider:
@@ -265,6 +276,38 @@ def test_sdk_contract(kind, operation, wire):
             assert data["max_tokens"] == 20 and "max_completion_tokens" not in data
         expected = {"include_usage": True} if request_usage and "events" in operation else None
         assert data.get("stream_options") == expected
+    if kind is Ollama:
+        assert wire.targets == [("http://127.0.0.1:11434/v1/chat/completions", "Bearer ollama")]
+        assert data.get("stream_options") == ({"include_usage": True} if "events" in operation else None)
+    if kind in NAMED_CHAT or kind is Ollama:
+        assert wire.account_headers == [(None, None)]
+
+
+def test_existing_clients_keep_explicit_openai_account_headers(monkeypatch, wire):
+    monkeypatch.setenv("OPENAI_ORG_ID", "existing-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "existing-project")
+    with client_for(OpenAI) as native, client_for(OpenAICompatibleProvider) as generic:
+        assert native.ask("hello", max_attempts=1).text == "AB"
+        assert generic.ask("hello", max_attempts=1).text == "AB"
+    assert wire.account_headers == [("existing-org", "existing-project")] * 2
+
+
+def test_ollama_uses_loopback_transport_without_environment_proxy(monkeypatch, wire):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.test:8080")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://outside.example.test/v1")
+    with pytest.raises(AskAIConfigError, match="local Ollama model"):
+        Ollama()
+
+    async def run():
+        async with Ollama(model="fixture") as provider:
+            assert provider.client._client.trust_env is False
+            assert provider.async_client._client.trust_env is False
+            assert provider.ask("hello", max_attempts=1).text == "AB"
+            assert (await provider.ask_async("hello", max_attempts=1)).text == "AB"
+
+    asyncio.run(run())
+    assert wire.targets == [("http://127.0.0.1:11434/v1/chat/completions", "Bearer ollama")] * 2
 
 
 @pytest.mark.parametrize("kind", NAMED_CHAT)
@@ -333,7 +376,7 @@ def test_named_chat_fallback_preserves_budget_and_selected_hosts(kind, limit, wi
         assert wire.targets[1] == ("https://api.openai.com/v1/chat/completions", "Bearer offline-test")
 
 
-@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT])
+@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT, Ollama])
 @pytest.mark.parametrize("events", [False, True])
 @pytest.mark.parametrize("cancel", [False, True])
 def test_sdk_incremental_cleanup(kind, events, cancel, wire):
@@ -389,7 +432,7 @@ def test_sdk_structured(kind, wire):
         assert len(wire.requests) == 1
 
 
-@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT])
+@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT, Ollama])
 @pytest.mark.parametrize("events", [False, True])
 def test_sdk_sync_early_close(kind, events, wire):
     wire.kind = kind

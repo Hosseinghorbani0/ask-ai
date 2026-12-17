@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add named DeepSeek, Together AI, Fireworks AI, Cerebras, NVIDIA NIM, SambaNova, Cloudflare Workers AI, Hugging Face Inference, Cohere, Amazon Bedrock, DeepInfra and xAI text-chat clients and offline CLI discovery using the existing OpenAI extra. Select the model explicitly.
+- Add 14 named text-chat integrations and offline CLI discovery using the existing OpenAI extra. Pick the model explicitly. The local Ollama adapter uses loopback without environment proxies. New named adapters omit inherited OpenAI organization and project headers.
 
 - Avoid reopening single-pass streams in the default sync event adapter and after Google prefetch. Close the Google response if async iterator acquisition fails.
 - Keep borrowed providers open when they are their own stream iterators. Close separate async iterators in the default event adapter when the wrapper has no cleanup method.

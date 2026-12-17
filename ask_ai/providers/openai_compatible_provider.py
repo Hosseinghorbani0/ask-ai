@@ -12,6 +12,8 @@ class OpenAICompatibleProvider(OpenAIProvider):
 
     provider_name = "OpenAI-compatible"
     option_names = frozenset()
+    _inherit_openai_account = True
+    _trust_environment = True
 
     declared_capabilities = Capabilities(streaming=True, async_streaming=True)
 
@@ -45,15 +47,26 @@ class OpenAICompatibleProvider(OpenAIProvider):
             strict_options=strict_options,
             **kwargs,
         )
-        self.client = openai_sdk().OpenAI(
+        sdk = openai_sdk()
+        transport = {} if self._trust_environment else {"http_client": sdk.DefaultHttpxClient(trust_env=False)}
+        self.client = sdk.OpenAI(
             base_url=self.base_url,
             api_key=self.api_key,
             default_headers=self.headers or None,
             timeout=self.config.extra.get("timeout", 30.0),
             max_retries=0,
+            **transport,
         )
-        self._disable_redirects(self.client)
+        self._configure_compatible_client(self.client)
         self._async_client = None
+
+    def _configure_compatible_client(self, client) -> None:
+        self._disable_redirects(client)
+        if not self._inherit_openai_account:
+            # SDK constructors inherit OPENAI_ORG_ID and OPENAI_PROJECT_ID.
+            # Those account identifiers are scoped to OpenAI.
+            client.organization = None
+            client.project = None
 
     def _get_default_model(self):
         return None
@@ -61,13 +74,16 @@ class OpenAICompatibleProvider(OpenAIProvider):
     @property
     def async_client(self):
         if self._async_client is None:
-            self._async_client = openai_sdk().AsyncOpenAI(
+            sdk = openai_sdk()
+            transport = {} if self._trust_environment else {"http_client": sdk.DefaultAsyncHttpxClient(trust_env=False)}
+            self._async_client = sdk.AsyncOpenAI(
                 base_url=self.base_url,
                 api_key=self.api_key,
                 default_headers=self.headers or None,
                 timeout=self.config.extra.get("timeout", 30.0),
                 max_retries=0,
+                **transport,
             )
-            self._disable_redirects(self._async_client)
+            self._configure_compatible_client(self._async_client)
         self._check_async_client_loop()
         return self._async_client
