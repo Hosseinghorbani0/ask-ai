@@ -222,6 +222,10 @@ Before pushing this batch, verify the annotated baseline checkpoint `checkpoint/
 
 Cerebras, NVIDIA NIM and SambaNova reuse the named chat transport and the optional OpenAI SDK. Choose an explicit model, with the credentials and endpoint listed in the README. Cerebras documents `max_tokens` as a completion-token limit alias. NVIDIA uses the hosted catalog endpoint and SambaNova uses the primary SambaCloud endpoint. The shared tests check the selected host and credential on each integration, and measure no live traffic. The feature tree now has 12 named integrations.
 
+### Account-scoped and gateway integrations
+
+Cloudflare Workers AI requires a scoped token and validates the account identifier before composing the fixed HTTPS endpoint. Hugging Face Inference is a gateway with a distinct credential and routing policy. Cohere uses its documented compatibility endpoint. The feature tree has 15 named integrations after this batch. Local Linux regression suites passed 1,627 tests with both SDK sets and 92% statement coverage. Ruff and whole-package mypy passed.
+
 ### Continuation
 
 - Local CPython 3.13.5 passed 1,325 tests with 92% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,325. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.

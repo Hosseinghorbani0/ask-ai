@@ -10,10 +10,13 @@ from . import (
     AskAIError,
     Azure,
     Cerebras,
+    Cloudflare,
+    Cohere,
     DeepSeek,
     Fireworks,
     Google,
     Groq,
+    HuggingFace,
     OpenAI,
     OpenRouter,
     SambaNova,
@@ -34,6 +37,9 @@ PROVIDER_MAP = {
     "cerebras": Cerebras,
     "nvidia": NVIDIA,
     "sambanova": SambaNova,
+    "cloudflare": Cloudflare,
+    "huggingface": HuggingFace,
+    "cohere": Cohere,
 }
 
 
@@ -64,6 +70,8 @@ def _list_providers(selected: Optional[str], as_json: bool) -> None:
         if name == "azure":
             print(" " * 12 + "Set AZURE_OPENAI_ENDPOINT. Choose the deployment with")
             print(" " * 12 + "AZURE_OPENAI_DEPLOYMENT_NAME or --model.")
+        if name == "cloudflare":
+            print(" " * 12 + "Set CLOUDFLARE_ACCOUNT_ID and choose a model with --model.")
 
 
 def main() -> None:

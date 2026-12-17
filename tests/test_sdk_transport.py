@@ -15,11 +15,14 @@ from ask_ai import (
     AskAIConfigError,
     Azure,
     Cerebras,
+    Cloudflare,
+    Cohere,
     Completed,
     DeepSeek,
     Fireworks,
     Google,
     Groq,
+    HuggingFace,
     MediaTypeNotSupportedError,
     Observability,
     OpenAI,
@@ -34,6 +37,7 @@ from ask_ai import (
     UsageUpdate,
 )
 
+CLOUDFLARE_ACCOUNT = "0123456789abcdef" * 2
 NAMED_CHAT = {
     DeepSeek: ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY", False),
     Together: ("https://api.together.ai/v1/chat/completions", "TOGETHER_API_KEY", False),
@@ -41,6 +45,13 @@ NAMED_CHAT = {
     Cerebras: ("https://api.cerebras.ai/v1/chat/completions", "CEREBRAS_API_KEY", False),
     NVIDIA: ("https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY", False),
     SambaNova: ("https://api.sambanova.ai/v1/chat/completions", "SAMBANOVA_API_KEY", False),
+    Cloudflare: (
+        f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT}/ai/v1/chat/completions",
+        "CLOUDFLARE_API_KEY",
+        False,
+    ),
+    HuggingFace: ("https://router.huggingface.co/v1/chat/completions", "HF_TOKEN", False),
+    Cohere: ("https://api.cohere.ai/compatibility/v1/chat/completions", "COHERE_API_KEY", False),
 }
 PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT]
 
@@ -50,6 +61,8 @@ def client_for(kind, **kwargs):
         kwargs.update(endpoint="https://azure.example.test", deployment_name="fixture")
     if kind is OpenAICompatibleProvider:
         kwargs.update(base_url="https://local.example.test/v1", model="fixture")
+    if kind is Cloudflare:
+        kwargs.setdefault("account_id", CLOUDFLARE_ACCOUNT)
     if kind in NAMED_CHAT:
         # A test model beginning with an OpenAI prefix still uses max_tokens on these services.
         kwargs.setdefault("model", "synthetic/gpt-5-fixture")
@@ -243,6 +256,8 @@ def test_sdk_contract(kind, operation, wire):
 def test_named_chat_configuration_and_auth_failure(kind, monkeypatch, wire):
     url, credential, _ = NAMED_CHAT[kind]
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
+    if kind is Cloudflare:
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_ACCOUNT)
     monkeypatch.delenv(credential, raising=False)
     with pytest.raises(AskAIConfigError, match=credential):
         kind(model="fixture")
@@ -261,6 +276,14 @@ def test_named_chat_configuration_and_auth_failure(kind, monkeypatch, wire):
         with pytest.raises(ProviderAuthError):
             provider.ask("hello", retry=3)
     assert wire.targets == [(url, "Bearer provider-key")]
+
+
+@pytest.mark.parametrize("account_id", [None, "", "../account", "https://outside.example.test", "g" * 32])
+def test_cloudflare_rejects_bad_account_ids(account_id, monkeypatch, wire):
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    with pytest.raises(AskAIConfigError, match="CLOUDFLARE_ACCOUNT_ID"):
+        Cloudflare(api_key="fixture", model="fixture", account_id=account_id)
+    assert not wire.requests
 
 
 @pytest.mark.parametrize("kind", NAMED_CHAT)

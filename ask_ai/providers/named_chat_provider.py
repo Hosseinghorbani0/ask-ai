@@ -1,6 +1,7 @@
 """Named hosted providers using the existing Chat Completions transport."""
 
 import os
+import re
 from typing import Optional
 
 from ..exceptions import AskAIConfigError
@@ -70,3 +71,40 @@ class SambaNova(_NamedChatProvider):
     provider_name = "SambaNova"
     _base_url = "https://api.sambanova.ai/v1"
     _api_key_env = "SAMBANOVA_API_KEY"
+
+
+class Cloudflare(_NamedChatProvider):
+    """Text chat and streaming with Cloudflare Workers AI."""
+
+    provider_name = "Cloudflare Workers AI"
+    _api_key_env = "CLOUDFLARE_API_KEY"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        *,
+        account_id: Optional[str] = None,
+        **kwargs,
+    ):
+        account = os.environ.get("CLOUDFLARE_ACCOUNT_ID") if account_id is None else account_id
+        if not account or re.fullmatch(r"[0-9a-fA-F]{32}", account) is None:
+            raise AskAIConfigError("Set CLOUDFLARE_ACCOUNT_ID or account_id= to a 32-digit hexadecimal account ID.")
+        self._base_url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
+        super().__init__(api_key=api_key, model=model, **kwargs)
+
+
+class HuggingFace(_NamedChatProvider):
+    """Text chat and streaming through the Hugging Face Inference gateway."""
+
+    provider_name = "Hugging Face Inference"
+    _base_url = "https://router.huggingface.co/v1"
+    _api_key_env = "HF_TOKEN"
+
+
+class Cohere(_NamedChatProvider):
+    """Text chat and streaming through Cohere's compatibility API."""
+
+    provider_name = "Cohere"
+    _base_url = "https://api.cohere.ai/compatibility/v1"
+    _api_key_env = "COHERE_API_KEY"

@@ -28,7 +28,10 @@ def offline(*args, expected=0):
 def test_core_only_cli_lists_every_selectable_provider_and_correct_extras():
     inventory = json.loads(offline("--json"))
     assert set(inventory) == set(PROVIDER_MAP)
-    openai_extra = {"openai", "azure", "openrouter", "deepseek", "together", "fireworks", "cerebras", "nvidia", "sambanova"}
+    openai_extra = {
+        "openai", "azure", "openrouter", "deepseek", "together", "fireworks", "cerebras", "nvidia", "sambanova",
+        "cloudflare", "huggingface", "cohere",
+    }
     for name, cls in PROVIDER_MAP.items():
         item = inventory[name]
         assert item["extra"] == ("openai" if name in openai_extra else name)
@@ -45,6 +48,7 @@ def test_offline_table_supports_choosing_one_provider():
     assert "GROQ_API_KEY" in output and "askai-python[groq]" in output
     assert "OPENAI_API_KEY" not in output
     assert "AZURE_OPENAI_ENDPOINT" in offline("--provider", "azure")
+    assert "CLOUDFLARE_ACCOUNT_ID" in offline("--provider", "cloudflare")
 
 
 @pytest.mark.parametrize("options", [["hello"], ["--stream"], ["--temp", "0"], ["--output", "unused"]])
