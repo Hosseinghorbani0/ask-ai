@@ -198,6 +198,26 @@ After Google's first chunk, consume the same cursor with next or [anext](https:/
 
 All 12 cases pass. A separate offline matrix covering SDK acquisition and first-read failures for Google, OpenAI and Groq improved from 34 to 36 passes out of 36 per environment. Eight shared text sources per environment remained reusable after failed acquisition across direct calls, sessions, Router and fallback. These are synthetic adapter tests with google-genai 1.47.0 and 3.10.0 installed. They do not establish a live SDK defect. Generic wrappers may be shared, so their owners remain responsible for cleanup when opening fails.
 
+### Provider expansion toward 1.0
+
+The 0.8 development milestone starts at `33b0b2c` with six named integrations. The first candidate batch adds three independently configured chat clients. All three use the existing optional OpenAI extra and require an explicit model ID. The generic compatible client remains available. [LiteLLM's catalog](https://docs.litellm.ai/docs/providers/) and [Pydantic AI's compatible APIs](https://pydantic.dev/docs/ai/models/compatible-apis/) informed the tradeoff between shared transport and provider-specific configuration.
+
+| Candidate integration | API contract | Streaming usage handling |
+| --- | --- | --- |
+| [DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion/) | Direct hosted Chat Completions | Read the final choice carrying usage and finish reason. |
+| [Together AI](https://docs.together.ai/docs/inference/openai-compatibility) | Hosted inference with OpenAI-compatible Chat Completions | Read usage if supplied by the server. |
+| [Fireworks AI](https://docs.fireworks.ai/api-reference/post-chatcompletions) | Hosted inference with OpenAI-compatible Chat Completions | Request usage for typed events using documented stream options. |
+
+Use the same native sync and async SDK clients and dispatch ownership as the existing compatible client. Keep API credentials scoped to the selected service and avoid applying OpenAI model-name heuristics to other services. The expanded transport suite uses the actual SDKs with synthetic HTTP responses. It verifies request hosts and bearer keys, usage and finish reasons, cancellation and stream cleanup, fallback and deadlines, and local structured validation. Live provider behavior remains unverified. The batch passed 1,424 tests on Linux CPython 3.12 with both OpenAI 1.55.3 and 3.72.0, reached 92% statement coverage, and passed Ruff, full-package mypy, wheel/sdist metadata checks, an isolated core-only wheel smoke test, and the local dependency audit.
+
+Before pushing this batch, verify the annotated baseline checkpoint `checkpoint/0.8.0-dev.000-33b0b2c` on the remote and create a distinct annotated checkpoint for the final feature commit. Confirm the remote default branch, checkpoint and feature SHAs, full CI matrix and dependency audit before promotion. To reverse a promoted change, use a tested revert commit carrying a fresh checkpoint. The package metadata remains 0.7.0 during this development milestone.
+
+| Milestone | Acceptance evidence |
+| --- | --- |
+| 0.8 provider coverage | Up to 20 named integrations on main. Each has a documented endpoint, model selection, key handling, truthful capabilities, offline CLI discovery and synthetic SDK contract coverage. Keep zero required dependencies and run both the lower-bound SDK and latest SDK test paths. Prefer Cerebras for the next hosted adapter. Evaluate Ollama's local configuration separately from cloud auth. Review Mistral and xAI's current compatibility paths before committing to them. Evaluate NVIDIA NIM, Hugging Face Inference, Cloudflare Workers AI, SambaNova and Cohere against the contract. Assess Amazon Bedrock's optional native runtime and Perplexity's Agent API migration separately. |
+| 0.9 release readiness | Measure cold import median, wheel size, peak memory and routing overhead using the same local fixtures and build tools on the baseline and candidate. Investigate regressions with repeatable runs. Verify Python 3.10–3.13 on Linux and Windows, update the error and capability matrix, and document fallback data flow and upgrade paths. Evaluate tools, embeddings and multimodal requests as separate product decisions. |
+| 1.0 release candidate | Document and freeze the supported typed public API. Pass contract, wheel/sdist, dependency and migration checks from the candidate commit. Record limitations, support and deprecation policy, signed-off release and rollback steps, and an optional live smoke plan requiring separate authorization and budget. |
+
 ### Continuation
 
 - Local CPython 3.13.5 passed 1,325 tests with 92% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,325. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.

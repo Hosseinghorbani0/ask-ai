@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Optional, TypedDict
 
-from . import Anthropic, AskAIError, Azure, Google, Groq, OpenAI, OpenRouter, __version__
+from . import Anthropic, AskAIError, Azure, DeepSeek, Fireworks, Google, Groq, OpenAI, OpenRouter, Together, __version__
 
 PROVIDER_MAP = {
     "openai": OpenAI,
@@ -13,6 +13,9 @@ PROVIDER_MAP = {
     "openrouter": OpenRouter,
     "azure": Azure,
     "anthropic": Anthropic,
+    "deepseek": DeepSeek,
+    "together": Together,
+    "fireworks": Fireworks,
 }
 
 
@@ -60,7 +63,7 @@ def main() -> None:
         "--list-providers", action="store_true",
         help="Show available CLI integrations, installation extras and key variable names offline.",
     )
-    parser.add_argument("--model", "-m", help="Specific model to use.")
+    parser.add_argument("--model", "-m", help="Model ID. Required for DeepSeek, Together AI and Fireworks AI.")
     parser.add_argument("--output-type", choices=("image", "audio"), help="Explicitly generate media.")
     parser.add_argument("--media-model", help="Model or deployment for explicit media generation.")
     parser.add_argument("--output", type=Path, help="New media file. Existing files are never replaced.")

@@ -11,19 +11,32 @@ import pytest
 
 from ask_ai import (
     Anthropic,
+    AskAIConfigError,
     Azure,
     Completed,
+    DeepSeek,
+    Fireworks,
     Google,
     Groq,
+    MediaTypeNotSupportedError,
     Observability,
     OpenAI,
     OpenAICompatibleProvider,
     OpenRouter,
+    ProviderAuthError,
+    ProviderError,
+    ProviderUnavailableError,
     TextDelta,
+    Together,
     UsageUpdate,
 )
 
-PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google]
+NAMED_CHAT = {
+    DeepSeek: ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY", False),
+    Together: ("https://api.together.ai/v1/chat/completions", "TOGETHER_API_KEY", False),
+    Fireworks: ("https://api.fireworks.ai/inference/v1/chat/completions", "FIREWORKS_API_KEY", True),
+}
+PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT]
 
 
 def client_for(kind, **kwargs):
@@ -31,6 +44,9 @@ def client_for(kind, **kwargs):
         kwargs.update(endpoint="https://azure.example.test", deployment_name="fixture")
     if kind is OpenAICompatibleProvider:
         kwargs.update(base_url="https://local.example.test/v1", model="fixture")
+    if kind in NAMED_CHAT:
+        # A test model beginning with an OpenAI prefix still uses max_tokens on these services.
+        kwargs.setdefault("model", "synthetic/gpt-5-fixture")
     return kind(api_key="offline-test", **kwargs)
 
 
@@ -87,6 +103,8 @@ def payload(kind, streaming, content):
     chunks = [{**chunk, "choices": [{"index": 0, "delta": {"content": s}}]} for s in "AB"]
     if kind is Groq:
         chunks[-1]["x_groq"] = {"usage": usage}
+    elif kind is DeepSeek:
+        chunks.append({**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage})
     else:
         chunks.append({**chunk, "choices": [], "usage": usage})
     return [sse(item) for item in chunks] + [b"data: [DONE]\n\n"]
@@ -99,7 +117,7 @@ def wire(monkeypatch):
     for variable in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"):
         monkeypatch.delenv(variable, raising=False)
         monkeypatch.delenv(variable.lower(), raising=False)
-    state = SimpleNamespace(requests=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI)
+    state = SimpleNamespace(requests=[], targets=[], replies=[], closed=0, block=False, content="AB", kind=OpenAI)
 
     original_connect = socket.socket.connect
 
@@ -138,6 +156,7 @@ def wire(monkeypatch):
             if request.method == "GET" and hasattr(state, "on_download"):
                 state.on_download(request)
                 return http.Response(200, headers={"Content-Type": "image/png"}, content=b"\x89PNG\r\n\x1a\n")
+            state.targets.append((str(request.url), request.headers.get("authorization")))
             data = json.loads(request.content)
             state.requests.append((request.url.path, data))
             if state.replies:
@@ -190,6 +209,8 @@ def test_sdk_contract(kind, operation, wire):
                     assert items[-1].response.text == "AB"
                     assert items[-1].response.metadata.usage == items[-1].response.usage
                     assert items[-1].response.usage.total_tokens == 5
+                    if kind is DeepSeek:
+                        assert items[-1].response.finish_reason == "stop"
                     assert items[-1].response.metadata.retry_count == 0
                     assert [x.text for x in items if isinstance(x, TextDelta)] == ["A", "B"]
                     assert any(isinstance(x, UsageUpdate) and x.total_tokens == 5 for x in items)
@@ -204,9 +225,59 @@ def test_sdk_contract(kind, operation, wire):
         assert "stream_options" not in data
     if kind is Azure:
         assert "/deployments/fixture/" in path
+    if kind in NAMED_CHAT:
+        url, _, request_usage = NAMED_CHAT[kind]
+        assert wire.targets == [(url, "Bearer offline-test")]
+        assert data["max_tokens"] == 20 and "max_completion_tokens" not in data
+        expected = {"include_usage": True} if request_usage and "events" in operation else None
+        assert data.get("stream_options") == expected
 
 
-@pytest.mark.parametrize("kind", [Groq, Google])
+@pytest.mark.parametrize("kind", NAMED_CHAT)
+def test_named_chat_configuration_and_auth_failure(kind, monkeypatch, wire):
+    url, credential, _ = NAMED_CHAT[kind]
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
+    monkeypatch.delenv(credential, raising=False)
+    with pytest.raises(AskAIConfigError, match=credential):
+        kind(model="fixture")
+    monkeypatch.setenv(credential, "provider-key")
+    with pytest.raises(AskAIConfigError, match="model"):
+        kind()
+    with pytest.raises(AskAIConfigError, match=credential):
+        kind(api_key=" ", model="fixture")
+    with kind(model="fixture") as provider:
+        with pytest.raises(MediaTypeNotSupportedError):
+            provider.ask("hello", output_type="image")
+        with pytest.raises(NotImplementedError, match="streaming"):
+            next(provider.ask_stream("hello", response_model=Answer))
+        assert not wire.requests
+        wire.replies.append((401, {}, {"error": {"message": "unauthorized"}}))
+        with pytest.raises(ProviderAuthError):
+            provider.ask("hello", retry=3)
+    assert wire.targets == [(url, "Bearer provider-key")]
+
+
+@pytest.mark.parametrize("kind", NAMED_CHAT)
+@pytest.mark.parametrize("limit", [1, 2])
+def test_named_chat_fallback_preserves_budget_and_selected_hosts(kind, limit, wire):
+    url, _, _ = NAMED_CHAT[kind]
+    wire.replies.append((503, {}, {"error": {"message": "busy"}}))
+    wire.kind = kind
+    with client_for(kind) as primary, client_for(OpenAI) as backup:
+        kwargs = dict(providers=[primary, backup], max_attempts=limit, retry=0, total_timeout=5)
+        if limit == 1:
+            with pytest.raises(ProviderError, match="All fallback providers failed") as failure:
+                primary.ask("hello", **kwargs)
+            assert isinstance(failure.value.__cause__, ProviderUnavailableError)
+        else:
+            assert primary.ask("hello", **kwargs).text == "AB"
+    assert len(wire.targets) == limit
+    assert wire.targets[0] == (url, "Bearer offline-test")
+    if limit == 2:
+        assert wire.targets[1] == ("https://api.openai.com/v1/chat/completions", "Bearer offline-test")
+
+
+@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT])
 @pytest.mark.parametrize("events", [False, True])
 @pytest.mark.parametrize("cancel", [False, True])
 def test_sdk_incremental_cleanup(kind, events, cancel, wire):
@@ -262,7 +333,7 @@ def test_sdk_structured(kind, wire):
         assert len(wire.requests) == 1
 
 
-@pytest.mark.parametrize("kind", [Groq, Google])
+@pytest.mark.parametrize("kind", [Groq, Google, *NAMED_CHAT])
 @pytest.mark.parametrize("events", [False, True])
 def test_sdk_sync_early_close(kind, events, wire):
     wire.kind = kind

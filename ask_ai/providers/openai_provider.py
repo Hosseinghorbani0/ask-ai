@@ -45,6 +45,8 @@ class OpenAIProvider(BaseProvider):
 
     _api_key_env = "OPENAI_API_KEY"
     _sdk_extra = "openai"
+    _use_openai_token_limit = True
+    _request_stream_usage = True
     declared_capabilities = Capabilities(
         streaming=True,
         async_streaming=True,
@@ -138,7 +140,8 @@ class OpenAIProvider(BaseProvider):
         try:
             kwargs = self._build_chat_kwargs(messages, config, include_tools=False)
             kwargs["stream"] = True
-            kwargs["stream_options"] = {"include_usage": True}
+            if self._request_stream_usage:
+                kwargs["stream_options"] = {"include_usage": True}
             stream = self.client.chat.completions.create(**kwargs)
             index = 0
             reason = None
@@ -219,7 +222,8 @@ class OpenAIProvider(BaseProvider):
         try:
             kwargs = self._build_chat_kwargs(messages, config, include_tools=False)
             kwargs["stream"] = True
-            kwargs["stream_options"] = {"include_usage": True}
+            if self._request_stream_usage:
+                kwargs["stream_options"] = {"include_usage": True}
             stream = await self.async_client.chat.completions.create(**kwargs)
             index = 0
             reason = None
@@ -263,7 +267,7 @@ class OpenAIProvider(BaseProvider):
 
         if include_tools:
             raise ValueError("Tool execution is not supported for text requests.")
-        if self.model.rsplit("/", 1)[-1].startswith(("gpt-5", "o1", "o3", "o4")):
+        if self._use_openai_token_limit and self.model.rsplit("/", 1)[-1].startswith(("gpt-5", "o1", "o3", "o4")):
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
 
         response_model = config.extra.get("response_model")
