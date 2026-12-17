@@ -46,3 +46,27 @@ class Fireworks(_NamedChatProvider):
     _base_url = "https://api.fireworks.ai/inference/v1"
     _api_key_env = "FIREWORKS_API_KEY"
     _request_stream_usage = True
+
+
+class Cerebras(_NamedChatProvider):
+    """Text chat and streaming with Cerebras Inference."""
+
+    provider_name = "Cerebras"
+    _base_url = "https://api.cerebras.ai/v1"
+    _api_key_env = "CEREBRAS_API_KEY"
+
+
+class NVIDIA(_NamedChatProvider):
+    """Text chat and streaming with NVIDIA's hosted NIM endpoint."""
+
+    provider_name = "NVIDIA NIM"
+    _base_url = "https://integrate.api.nvidia.com/v1"
+    _api_key_env = "NVIDIA_API_KEY"
+
+
+class SambaNova(_NamedChatProvider):
+    """Text chat and streaming with SambaCloud."""
+
+    provider_name = "SambaNova"
+    _base_url = "https://api.sambanova.ai/v1"
+    _api_key_env = "SAMBANOVA_API_KEY"

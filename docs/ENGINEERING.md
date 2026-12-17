@@ -218,6 +218,10 @@ Before pushing this batch, verify the annotated baseline checkpoint `checkpoint/
 | 0.9 release readiness | Measure cold import median, wheel size, peak memory and routing overhead using the same local fixtures and build tools on the baseline and candidate. Investigate regressions with repeatable runs. Verify Python 3.10–3.13 on Linux and Windows, update the error and capability matrix, and document fallback data flow and upgrade paths. Evaluate tools, embeddings and multimodal requests as separate product decisions. |
 | 1.0 release candidate | Document and freeze the supported typed public API. Pass contract, wheel/sdist, dependency and migration checks from the candidate commit. Record limitations, support and deprecation policy, signed-off release and rollback steps, and an optional live smoke plan requiring separate authorization and budget. |
 
+### Hosted inference batch
+
+Cerebras, NVIDIA NIM and SambaNova reuse the named chat transport and the optional OpenAI SDK. Choose an explicit model, with the credentials and endpoint listed in the README. Cerebras documents `max_tokens` as a completion-token limit alias. NVIDIA uses the hosted catalog endpoint and SambaNova uses the primary SambaCloud endpoint. The shared tests check the selected host and credential on each integration, and measure no live traffic. The feature tree now has 12 named integrations.
+
 ### Continuation
 
 - Local CPython 3.13.5 passed 1,325 tests with 92% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,325. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.

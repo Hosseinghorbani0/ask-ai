@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add named DeepSeek, Together AI and Fireworks AI text-chat clients and offline CLI discovery using the existing OpenAI extra. Select the model explicitly.
+- Add named DeepSeek, Together AI, Fireworks AI, Cerebras, NVIDIA NIM and SambaNova text-chat clients and offline CLI discovery using the existing OpenAI extra. Select the model explicitly.
 
 - Avoid reopening single-pass streams in the default sync event adapter and after Google prefetch. Close the Google response if async iterator acquisition fails.
 - Keep borrowed providers open when they are their own stream iterators. Close separate async iterators in the default event adapter when the wrapper has no cleanup method.

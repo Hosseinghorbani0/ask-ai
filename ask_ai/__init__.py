@@ -30,8 +30,10 @@ from .media import AudioObject, ImageObject
 from .media_security import MediaPolicy, download_media
 from .observability import Observability, ResponseMetadata, Usage
 from .providers import (
+    NVIDIA,
     Anthropic,
     Azure,
+    Cerebras,
     DeepSeek,
     Fireworks,
     Google,
@@ -39,6 +41,7 @@ from .providers import (
     OpenAI,
     OpenAICompatibleProvider,
     OpenRouter,
+    SambaNova,
     Together,
 )
 from .router import Router
@@ -57,6 +60,9 @@ __all__ = [
     "DeepSeek",
     "Together",
     "Fireworks",
+    "Cerebras",
+    "NVIDIA",
+    "SambaNova",
     # Core
     "AdvancedConfig",
     "Response",

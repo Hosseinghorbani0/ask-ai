@@ -5,7 +5,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/askai-python.svg)](https://pypi.org/project/askai-python/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, Azure OpenAI, OpenRouter and OpenAI-compatible endpoints. The development branch also integrates DeepSeek, Together AI and Fireworks AI. Switch providers without rewriting your streaming or validation code. Requests go directly to your chosen provider.
+AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, Azure OpenAI, OpenRouter and OpenAI-compatible endpoints. The development branch also integrates DeepSeek, Together AI, Fireworks AI, Cerebras, NVIDIA NIM and SambaNova. Switch providers without rewriting your streaming or validation code. Requests go directly to your chosen provider.
 
 [Providers and API keys](#providers) · [Examples](examples/) · [CLI](#command-line-interface) · [Migration to 0.7.0](docs/RELEASE_0.7.0.md)
 
@@ -107,11 +107,14 @@ Set credentials in your environment or pass `api_key=` when constructing a provi
 | [DeepSeek](https://api-docs.deepseek.com/) | `DeepSeek` | `openai` | `DEEPSEEK_API_KEY` | Model ID required |
 | [Together AI](https://docs.together.ai/docs/inference/openai-compatibility) | `Together` | `openai` | `TOGETHER_API_KEY` | Model ID required |
 | [Fireworks AI](https://docs.fireworks.ai/api-reference/post-chatcompletions) | `Fireworks` | `openai` | `FIREWORKS_API_KEY` | Model ID required |
+| [Cerebras](https://inference-docs.cerebras.ai/resources/openai) | `Cerebras` | `openai` | `CEREBRAS_API_KEY` | Model ID required |
+| [NVIDIA NIM](https://docs.api.nvidia.com/nim/reference/llm-apis) | `NVIDIA` | `openai` | `NVIDIA_API_KEY` | Model ID required |
+| [SambaNova](https://cloud.sambanova.ai/dashboard) | `SambaNova` | `openai` | `SAMBANOVA_API_KEY` | Model ID required |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required at construction |
 
 Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` may be omitted for local endpoints.
 
-The DeepSeek, Together AI and Fireworks AI integrations on this branch use their respective hosted text-chat endpoints. Choose an available provider model explicitly with `model=` in Python or `--model` in the CLI. They support synchronous and asynchronous text requests and streams, including typed text events, plus AskAI's local prompt-based structured validation on non-streaming requests. Usage is reported only when supplied by the service. Media, tool execution and provider-native structured output are outside this integration scope. The HTTP contract has been exercised with synthetic responses and the OpenAI SDK.
+The six added integrations on this branch use their respective hosted text-chat endpoints. The NVIDIA adapter uses the hosted API catalog. Self-hosted NIMs can use the generic compatible client. Choose an available provider model explicitly with `model=` in Python or `--model` in the CLI. They support synchronous and asynchronous text requests and streams, including typed text events, plus AskAI's local prompt-based structured validation on non-streaming requests. Usage is reported only when supplied by the service. Media, tool execution and provider-native structured output are outside this integration scope. The HTTP contract has been exercised with synthetic responses and the OpenAI SDK.
 
 `capabilities()` returns declared support for text, streaming, async streaming, structured output, tool calls, image generation, audio generation, and vision. These are provider declarations, not a guarantee that every model or account enables the feature. In particular, tool-call execution and vision input are not exposed as general request features.
 

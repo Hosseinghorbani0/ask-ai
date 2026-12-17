@@ -10,9 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from ask_ai import (
+    NVIDIA,
     Anthropic,
     AskAIConfigError,
     Azure,
+    Cerebras,
     Completed,
     DeepSeek,
     Fireworks,
@@ -26,6 +28,7 @@ from ask_ai import (
     ProviderAuthError,
     ProviderError,
     ProviderUnavailableError,
+    SambaNova,
     TextDelta,
     Together,
     UsageUpdate,
@@ -35,6 +38,9 @@ NAMED_CHAT = {
     DeepSeek: ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY", False),
     Together: ("https://api.together.ai/v1/chat/completions", "TOGETHER_API_KEY", False),
     Fireworks: ("https://api.fireworks.ai/inference/v1/chat/completions", "FIREWORKS_API_KEY", True),
+    Cerebras: ("https://api.cerebras.ai/v1/chat/completions", "CEREBRAS_API_KEY", False),
+    NVIDIA: ("https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY", False),
+    SambaNova: ("https://api.sambanova.ai/v1/chat/completions", "SAMBANOVA_API_KEY", False),
 }
 PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT]
 

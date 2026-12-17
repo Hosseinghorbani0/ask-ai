@@ -28,9 +28,10 @@ def offline(*args, expected=0):
 def test_core_only_cli_lists_every_selectable_provider_and_correct_extras():
     inventory = json.loads(offline("--json"))
     assert set(inventory) == set(PROVIDER_MAP)
+    openai_extra = {"openai", "azure", "openrouter", "deepseek", "together", "fireworks", "cerebras", "nvidia", "sambanova"}
     for name, cls in PROVIDER_MAP.items():
         item = inventory[name]
-        assert item["extra"] == ("openai" if name in {"azure", "openrouter", "deepseek", "together", "fireworks"} else name)
+        assert item["extra"] == ("openai" if name in openai_extra else name)
         assert item["api_key_env"] == cls._get_api_key_env_var(object.__new__(cls))
         assert item["capabilities"] == cls.declared_capabilities.to_dict()
         assert item["capabilities"]["text"] is True
