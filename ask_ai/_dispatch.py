@@ -84,7 +84,7 @@ async def close_async_resource(resource: Any) -> None:
             await result
 
 
-def _close(resource: Any) -> None:
+def safe_close(resource: Any) -> None:
     try:
         close = getattr(resource, "close", None)
         if callable(close):
@@ -113,7 +113,7 @@ def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Generator[_T
             check_deadline(deadline)
             yield item
     finally:
-        _close(iterator)
+        safe_close(iterator)
 
 
 def open_async_stream(factory: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
@@ -159,7 +159,7 @@ def fallback_client(provider: Any) -> Iterator[Any]:
     try:
         yield client
     finally:
-        _close(client)
+        safe_close(client)
 
 
 @asynccontextmanager

@@ -2,7 +2,8 @@ import logging
 from collections.abc import AsyncGenerator, Iterator
 from typing import Optional
 
-from ..base import BaseProvider, Response, close_async_resource
+from .._dispatch import safe_aclose, safe_close
+from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
@@ -129,9 +130,7 @@ class GroqProvider(BaseProvider):
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield chunk.choices[0].delta.content
             finally:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    close()
+                safe_close(stream)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e
 
@@ -157,9 +156,7 @@ class GroqProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    close()
+                safe_close(stream)
             if reason is not None:
                 yield _FinishReason(reason)
         except Exception as e:
@@ -211,7 +208,7 @@ class GroqProvider(BaseProvider):
                     if chunk.choices and chunk.choices[0].delta.content:
                         yield chunk.choices[0].delta.content
             finally:
-                await close_async_resource(stream)
+                await safe_aclose(stream)
         except Exception as e:
             raise map_provider_exception(e, "Groq", "streaming") from e
 
@@ -238,7 +235,7 @@ class GroqProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                await close_async_resource(stream)
+                await safe_aclose(stream)
             if reason is not None:
                 yield _FinishReason(reason)
         except Exception as e:

@@ -2,8 +2,8 @@ from collections.abc import AsyncGenerator, Iterator
 from threading import Event
 from typing import Optional
 
-from .._dispatch import before_redispatch
-from ..base import BaseProvider, Response, close_async_resource
+from .._dispatch import before_redispatch, safe_aclose, safe_close
+from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
 from ..events import TextDelta, UsageUpdate, _FinishReason
@@ -129,9 +129,7 @@ class OpenAIProvider(BaseProvider):
                     if text := _stream_text(chunk):
                         yield text
             finally:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    close()
+                safe_close(stream)
 
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
@@ -159,9 +157,7 @@ class OpenAIProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    close()
+                safe_close(stream)
             if reason is not None:
                 yield _FinishReason(reason)
         except Exception as e:
@@ -213,7 +209,7 @@ class OpenAIProvider(BaseProvider):
                     if text := _stream_text(chunk):
                         yield text
             finally:
-                await close_async_resource(stream)
+                await safe_aclose(stream)
 
         except Exception as e:
             raise map_provider_exception(e, self.provider_name, "streaming") from e
@@ -242,7 +238,7 @@ class OpenAIProvider(BaseProvider):
                     if usage is not None:
                         yield UsageUpdate(**usage.__dict__)
             finally:
-                await close_async_resource(stream)
+                await safe_aclose(stream)
             if reason is not None:
                 yield _FinishReason(reason)
         except Exception as e:

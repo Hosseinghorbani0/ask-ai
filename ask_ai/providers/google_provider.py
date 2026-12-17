@@ -3,8 +3,10 @@ import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import AsyncExitStack, ExitStack, aclosing, closing
 from contextvars import ContextVar
+from itertools import chain
 from typing import TYPE_CHECKING, Optional, Union
 
+from .._dispatch import safe_aclose, safe_close
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
@@ -38,13 +40,13 @@ _sync_pending_stream: ContextVar[Optional[ExitStack]] = ContextVar("google_sync_
 def _register_sync_response(response) -> None:
     stack = _sync_pending_stream.get()
     if stack is not None:
-        stack.callback(response.close)
+        stack.callback(safe_close, response)
 
 
 async def _register_response(response) -> None:
     stack = _pending_stream.get()
     if stack is not None:
-        stack.push_async_callback(response.aclose)
+        stack.push_async_callback(safe_aclose, response)
 
 
 class GoogleProvider(BaseProvider):
@@ -220,15 +222,18 @@ class GoogleProvider(BaseProvider):
             token = _sync_pending_stream.set(stack)
             try:
                 chunks = self.client.models.generate_content_stream(**request)
-                if callable(getattr(chunks, "close", None)):
-                    stack.callback(chunks.close)
+                owns_close = callable(getattr(chunks, "close", None))
+                if owns_close:
+                    stack.callback(safe_close, chunks)
                 iterator = iter(chunks)
+                if not owns_close:
+                    stack.callback(safe_close, iterator)
                 first = next(iterator, None)
             finally:
                 _sync_pending_stream.reset(token)
             if first is not None:
-                yield first
-                yield from iterator
+                # Only ExitStack should close the iterator, even on GeneratorExit.
+                yield from chain((first,), iterator)
 
     def _send_request_stream(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[str]:
         try:
@@ -313,9 +318,12 @@ class GoogleProvider(BaseProvider):
                 chunks = self.client.aio.models.generate_content_stream(**request)
                 if inspect.isawaitable(chunks):
                     chunks = await chunks
-                if callable(getattr(chunks, "aclose", None)):
-                    stack.push_async_callback(chunks.aclose)
+                owns_close = callable(getattr(chunks, "aclose", None))
+                if owns_close:
+                    stack.push_async_callback(safe_aclose, chunks)
                 iterator = aiter(chunks)
+                if not owns_close:
+                    stack.push_async_callback(safe_aclose, iterator)
                 first = await anext(iterator, None)
             finally:
                 _pending_stream.reset(token)
