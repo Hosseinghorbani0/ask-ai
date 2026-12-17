@@ -5,7 +5,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/askai-python.svg)](https://pypi.org/project/askai-python/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, Azure OpenAI, OpenRouter and OpenAI-compatible endpoints. Switch providers without rewriting your streaming or validation code. Requests go directly to your chosen provider.
+AskAI is a typed Python SDK for OpenAI, Anthropic Claude, Google Gemini, Groq, Azure OpenAI, OpenRouter and OpenAI-compatible endpoints. The development branch also integrates DeepSeek, Together AI, Fireworks AI, Cerebras, NVIDIA NIM, SambaNova, Cloudflare Workers AI, Hugging Face Inference, Cohere, Bedrock, DeepInfra, xAI, Mistral AI and local Ollama. Switch providers without rewriting your streaming or validation code. Requests go directly to your chosen provider.
 
 [Providers and API keys](#providers) · [Examples](examples/) · [CLI](#command-line-interface) · [Migration to 0.7.0](docs/RELEASE_0.7.0.md)
 
@@ -82,7 +82,7 @@ Install only the provider SDKs you need:
 
 ```bash
 python -m pip install "askai-python[openai,groq]"   # OpenAI and Groq
-python -m pip install "askai-python[openai]"       # OpenAI, Azure OpenAI, OpenRouter, compatible endpoints
+python -m pip install "askai-python[openai]"       # OpenAI and compatible chat providers
 python -m pip install "askai-python[anthropic]"
 python -m pip install "askai-python[google]"
 python -m pip install "askai-python[groq]"
@@ -104,9 +104,25 @@ Set credentials in your environment or pass `api_key=` when constructing a provi
 | Groq | `Groq` | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Azure OpenAI | `Azure` | `openai` | `AZURE_OPENAI_API_KEY` | Deployment name required |
 | OpenRouter | `OpenRouter` | `openai` | `OPENROUTER_API_KEY` | `openai/gpt-5.4-mini` |
+| [DeepSeek](https://api-docs.deepseek.com/) | `DeepSeek` | `openai` | `DEEPSEEK_API_KEY` | Model ID required |
+| [Together AI](https://docs.together.ai/docs/inference/openai-compatibility) | `Together` | `openai` | `TOGETHER_API_KEY` | Model ID required |
+| [Fireworks AI](https://docs.fireworks.ai/api-reference/post-chatcompletions) | `Fireworks` | `openai` | `FIREWORKS_API_KEY` | Model ID required |
+| [Cerebras](https://inference-docs.cerebras.ai/resources/openai) | `Cerebras` | `openai` | `CEREBRAS_API_KEY` | Model ID required |
+| [NVIDIA NIM](https://docs.api.nvidia.com/nim/reference/llm-apis) | `NVIDIA` | `openai` | `NVIDIA_API_KEY` | Model ID required |
+| [SambaNova](https://cloud.sambanova.ai/dashboard) | `SambaNova` | `openai` | `SAMBANOVA_API_KEY` | Model ID required |
+| [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/) | `Cloudflare` | `openai` | `CLOUDFLARE_API_KEY` | Model ID required |
+| [Hugging Face Inference](https://huggingface.co/docs/inference-providers/tasks/chat-completion) | `HuggingFace` | `openai` | `HF_TOKEN` | Model ID required |
+| [Cohere](https://docs.cohere.com/docs/compatibility-api) | `Cohere` | `openai` | `COHERE_API_KEY` | Model ID required |
+| [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | `Bedrock` | `openai` | `AWS_BEARER_TOKEN_BEDROCK` | Model ID required |
+| [DeepInfra](https://docs.deepinfra.com/chat/overview) | `DeepInfra` | `openai` | `DEEPINFRA_API_TOKEN` | Model ID required |
+| [xAI](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAI` | `openai` | `XAI_API_KEY` | Model ID required |
+| [Mistral AI](https://docs.mistral.ai/inference/conversations/chat-completion#openai-compatibility) | `Mistral` | `openai` | `MISTRAL_API_KEY` | Model ID required |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | `Ollama` | `openai` | None (local server) | Installed model ID required |
 | OpenAI-compatible | `OpenAICompatibleProvider` | `openai` | None (optional) | Required at construction |
 
 Azure also requires `AZURE_OPENAI_ENDPOINT`; its deployment can be provided as `model=` or through `AZURE_OPENAI_DEPLOYMENT_NAME`. `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21`. The compatible provider requires an absolute HTTP(S) `base_url` and a model; `api_key` may be omitted for local endpoints.
+
+The new hosted integrations use their respective text-chat endpoints. Cloudflare also needs `CLOUDFLARE_ACCOUNT_ID` or `account_id=`. Use a Cloudflare token with Workers AI permission. Hugging Face Inference is a gateway and can route requests to upstream providers. Select an allowed upstream via the [provider-qualified model ID](https://huggingface.co/docs/inference-providers/providers) when routing matters. Bedrock requires `AWS_REGION`, `AWS_DEFAULT_REGION` or `region=` and an Amazon Bedrock API key. This adapter targets the documented `bedrock-mantle` Chat Completions path in that region. Check model and region availability with AWS. It covers bearer authentication and does not perform IAM SigV4 signing. The xAI adapter uses the stateless Chat Completions API that xAI labels legacy. The NVIDIA adapter uses the hosted API catalog. Self-hosted NIMs can use the generic compatible client. Choose an available provider model explicitly with `model=` in Python or `--model` in the CLI. Use a configured instance in Router or fallback lists for any provider that requires a model. They support synchronous and asynchronous text requests and streams, including typed text events, plus AskAI's local prompt-based structured validation on non-streaming requests. Mistral's compatibility endpoint is a vendor preview. Ollama sends requests to `127.0.0.1:11434` without inheriting environment proxy settings. Choose a local model installed on that server for offline use. For a remote Ollama server, configure the generic compatible client explicitly. Usage is reported only when supplied by the service. Media, tool execution and provider-native structured output are outside this integration scope. The HTTP contract has been exercised with synthetic responses and the OpenAI SDK.
 
 `capabilities()` returns declared support for text, streaming, async streaming, structured output, tool calls, image generation, audio generation, and vision. These are provider declarations, not a guarantee that every model or account enables the feature. In particular, tool-call execution and vision input are not exposed as general request features.
 
@@ -387,11 +403,12 @@ Typed stream hooks receive completion metadata or a failure category. They omit 
 
 ## Command-line interface
 
-The `ask-ai` command is installed with the package. It supports OpenAI, Groq, Google, OpenRouter, Azure and Anthropic. On this branch, inspect declared features and configuration variable names offline. This does not check credentials, SDK installation or model availability.
+The `ask-ai` command is installed with the package. It supports the named providers in the table above. On this branch, inspect declared features and configuration variable names offline. This does not check credentials, SDK installation or model availability.
 
 ```bash
 ask-ai --list-providers
 ask-ai --list-providers --provider groq --json
+ask-ai --list-providers --provider deepseek --json
 ```
 
 After installing the matching provider extra and setting the environment variables, run a query. These requests can incur charges.

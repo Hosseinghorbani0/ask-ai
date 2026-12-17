@@ -4,15 +4,53 @@ import sys
 from pathlib import Path
 from typing import Optional, TypedDict
 
-from . import Anthropic, AskAIError, Azure, Google, Groq, OpenAI, OpenRouter, __version__
+from . import (
+    NVIDIA,
+    XAI,
+    Anthropic,
+    AskAIError,
+    Azure,
+    Bedrock,
+    Cerebras,
+    Cloudflare,
+    Cohere,
+    DeepInfra,
+    DeepSeek,
+    Fireworks,
+    Google,
+    Groq,
+    HuggingFace,
+    Mistral,
+    Ollama,
+    OpenAI,
+    OpenRouter,
+    SambaNova,
+    Together,
+    __version__,
+)
+from .base import BaseProvider
 
-PROVIDER_MAP = {
+PROVIDER_MAP: dict[str, type[BaseProvider]] = {
     "openai": OpenAI,
     "groq": Groq,
     "google": Google,
     "openrouter": OpenRouter,
     "azure": Azure,
     "anthropic": Anthropic,
+    "deepseek": DeepSeek,
+    "together": Together,
+    "fireworks": Fireworks,
+    "cerebras": Cerebras,
+    "nvidia": NVIDIA,
+    "sambanova": SambaNova,
+    "cloudflare": Cloudflare,
+    "huggingface": HuggingFace,
+    "cohere": Cohere,
+    "bedrock": Bedrock,
+    "deepinfra": DeepInfra,
+    "xai": XAI,
+    "mistral": Mistral,
+    "ollama": Ollama,
 }
 
 
@@ -37,12 +75,19 @@ def _list_providers(selected: Optional[str], as_json: bool) -> None:
         return
     print("CLI providers and declared features (offline)")
     for name, data in providers.items():
-        print(f"{name:<11} askai-python[{data['extra']}]  {data['api_key_env']}")
+        credential = data["api_key_env"] or "no API key"
+        print(f"{name:<11} askai-python[{data['extra']}]  {credential}")
         features = data["capabilities"]
         print(" " * 12 + ", ".join(k for k, enabled in features.items() if enabled))
         if name == "azure":
             print(" " * 12 + "Set AZURE_OPENAI_ENDPOINT. Choose the deployment with")
             print(" " * 12 + "AZURE_OPENAI_DEPLOYMENT_NAME or --model.")
+        if name == "cloudflare":
+            print(" " * 12 + "Set CLOUDFLARE_ACCOUNT_ID and choose a model with --model.")
+        if name == "bedrock":
+            print(" " * 12 + "Set AWS_REGION or AWS_DEFAULT_REGION and choose a model with --model.")
+        if name == "ollama":
+            print(" " * 12 + "Use a local Ollama server and choose an installed model with --model.")
 
 
 def main() -> None:
@@ -60,7 +105,7 @@ def main() -> None:
         "--list-providers", action="store_true",
         help="Show available CLI integrations, installation extras and key variable names offline.",
     )
-    parser.add_argument("--model", "-m", help="Specific model to use.")
+    parser.add_argument("--model", "-m", help="Model ID or deployment. Required when the provider has no default.")
     parser.add_argument("--output-type", choices=("image", "audio"), help="Explicitly generate media.")
     parser.add_argument("--media-model", help="Model or deployment for explicit media generation.")
     parser.add_argument("--output", type=Path, help="New media file. Existing files are never replaced.")

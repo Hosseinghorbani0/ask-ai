@@ -29,7 +29,29 @@ from .exceptions import (
 from .media import AudioObject, ImageObject
 from .media_security import MediaPolicy, download_media
 from .observability import Observability, ResponseMetadata, Usage
-from .providers import Anthropic, Azure, Google, Groq, OpenAI, OpenAICompatibleProvider, OpenRouter
+from .providers import (
+    NVIDIA,
+    XAI,
+    Anthropic,
+    Azure,
+    Bedrock,
+    Cerebras,
+    Cloudflare,
+    Cohere,
+    DeepInfra,
+    DeepSeek,
+    Fireworks,
+    Google,
+    Groq,
+    HuggingFace,
+    Mistral,
+    Ollama,
+    OpenAI,
+    OpenAICompatibleProvider,
+    OpenRouter,
+    SambaNova,
+    Together,
+)
 from .router import Router
 from .session import ConversationSession
 from .structured import parse_structured
@@ -43,6 +65,20 @@ __all__ = [
     "Azure",
     "OpenRouter",
     "OpenAICompatibleProvider",
+    "DeepSeek",
+    "Together",
+    "Fireworks",
+    "Cerebras",
+    "NVIDIA",
+    "SambaNova",
+    "Cloudflare",
+    "HuggingFace",
+    "Cohere",
+    "Bedrock",
+    "DeepInfra",
+    "XAI",
+    "Mistral",
+    "Ollama",
     # Core
     "AdvancedConfig",
     "Response",

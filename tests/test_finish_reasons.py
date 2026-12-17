@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from ask_ai import Anthropic, Azure, Completed, Google, Groq, OpenAI, TextDelta, UsageUpdate
+from ask_ai import Anthropic, Azure, Completed, DeepSeek, Google, Groq, OpenAI, TextDelta, UsageUpdate
 from tests.test_sdk_transport import PROVIDERS, client_for, payload, sse
 from tests.test_sdk_transport import wire as wire
 
@@ -29,7 +29,7 @@ def reply(kind, streaming, reason):
         body[-2] = body[-2].replace(b'"end_turn"', json.dumps(reason).encode())
     else:
         # Follow the finishing choice with a separate usage frame when present.
-        index = -2 if kind is Groq else -3
+        index = -2 if kind in (Groq, DeepSeek) else -3
         chunk = json.loads(body[index].removeprefix(b"data: "))
         chunk["choices"][0]["finish_reason"] = reason
         body[index] = sse(chunk)

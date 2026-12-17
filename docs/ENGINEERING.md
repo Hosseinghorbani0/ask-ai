@@ -198,7 +198,49 @@ After Google's first chunk, consume the same cursor with next or [anext](https:/
 
 All 12 cases pass. A separate offline matrix covering SDK acquisition and first-read failures for Google, OpenAI and Groq improved from 34 to 36 passes out of 36 per environment. Eight shared text sources per environment remained reusable after failed acquisition across direct calls, sessions, Router and fallback. These are synthetic adapter tests with google-genai 1.47.0 and 3.10.0 installed. They do not establish a live SDK defect. Generic wrappers may be shared, so their owners remain responsible for cleanup when opening fails.
 
-### Continuation
+### Provider expansion toward 1.0
+
+The 0.8 development milestone starts at `33b0b2c` with six named integrations. The first candidate batch adds three independently configured chat clients. All three use the existing optional OpenAI extra and require an explicit model ID. The generic compatible client remains available. [LiteLLM's catalog](https://docs.litellm.ai/docs/providers/) and [Pydantic AI's compatible APIs](https://pydantic.dev/docs/ai/models/compatible-apis/) informed the tradeoff between shared transport and provider-specific configuration.
+
+| Candidate integration | API contract | Streaming usage handling |
+| --- | --- | --- |
+| [DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion/) | Direct hosted Chat Completions | Read the final choice carrying usage and finish reason. |
+| [Together AI](https://docs.together.ai/docs/inference/openai-compatibility) | Hosted inference with OpenAI-compatible Chat Completions | Read usage if supplied by the server. |
+| [Fireworks AI](https://docs.fireworks.ai/api-reference/post-chatcompletions) | Hosted inference with OpenAI-compatible Chat Completions | Request usage for typed events using documented stream options. |
+
+Use the same native sync and async SDK clients and dispatch ownership as the existing compatible client. Keep API credentials scoped to the selected service and avoid applying OpenAI model-name heuristics to other services. The expanded transport suite uses the actual SDKs with synthetic HTTP responses. It verifies request hosts and bearer keys, usage and finish reasons, cancellation and stream cleanup, fallback and deadlines, and local structured validation. Live provider behavior remains unverified. The batch passed 1,424 tests on Linux CPython 3.12 with both OpenAI 1.55.3 and 3.72.0, reached 92% statement coverage, and passed Ruff, full-package mypy, wheel/sdist metadata checks, an isolated core-only wheel smoke test, and the local dependency audit.
+
+Before pushing this batch, verify the annotated baseline checkpoint `checkpoint/0.8.0-dev.000-33b0b2c` on the remote and create a distinct annotated checkpoint for the final feature commit. Confirm the remote default branch, checkpoint and feature SHAs, full CI matrix and dependency audit before promotion. To reverse a promoted change, use a tested revert commit carrying a fresh checkpoint. The package metadata remains 0.7.0 during this development milestone.
+
+| Milestone | Acceptance evidence |
+| --- | --- |
+| 0.8 provider coverage | Up to 20 named integrations on main. Each has a documented endpoint, model selection, key handling, truthful capabilities, offline CLI discovery and synthetic SDK contract coverage. Keep zero required dependencies and run both the lower-bound SDK and latest SDK test paths. The 20-integration candidate is assembled on the feature branch. GitHub CI and tag verification are the remaining promotion gates. Track vendor preview and legacy APIs before widening support promises. |
+| 0.9 release readiness | Measure cold import median, wheel size, peak memory and routing overhead using the same local fixtures and build tools on the baseline and candidate. Investigate regressions with repeatable runs. Verify Python 3.10–3.13 on Linux and Windows, update the error and capability matrix, and document fallback data flow and upgrade paths. Evaluate tools, embeddings and multimodal requests as separate product decisions. |
+| 1.0 release candidate | Document and freeze the supported typed public API. Pass contract, wheel/sdist, dependency and migration checks from the candidate commit. Record limitations, support and deprecation policy, signed-off release and rollback steps, and an optional live smoke plan requiring separate authorization and budget. |
+
+### Hosted inference batch
+
+Cerebras, NVIDIA NIM and SambaNova reuse the named chat transport and the optional OpenAI SDK. Choose an explicit model, with the credentials and endpoint listed in the README. Cerebras documents `max_tokens` as a completion-token limit alias. NVIDIA uses the hosted catalog endpoint and SambaNova uses the primary SambaCloud endpoint. The shared tests check the selected host and credential on each integration, and measure no live traffic. The feature tree now has 12 named integrations.
+
+### Account-scoped and gateway integrations
+
+Cloudflare Workers AI requires a scoped token and validates the account identifier before composing the fixed HTTPS endpoint. Hugging Face Inference is a gateway with a distinct credential and routing policy. Cohere uses its documented compatibility endpoint. The feature tree has 15 named integrations after this batch. Local Linux regression suites passed 1,627 tests with both SDK sets and 92% statement coverage. Ruff and whole-package mypy passed.
+
+### Regional and stateless chat
+
+Amazon Bedrock uses the documented Mantle Chat Completions endpoint with regional configuration and bearer credentials. The Runtime and IAM-signing paths are separate concerns. xAI's stateless Chat Completions API is documented as legacy. Its adapter sends `max_completion_tokens` for the public `max_tokens` option, independent of model naming. DeepInfra replaces Perplexity in the 20-provider candidate list because the Perplexity documentation directs new Sonar work toward its Agent API. DeepInfra documents a straightforward Chat Completions and SSE contract. The feature tree has 18 named integrations and passes 1,730 tests on both SDK sets, with 92% statement coverage.
+
+### Twenty-integration candidate
+
+The last batch adds Mistral's public-preview compatibility endpoint and loopback Ollama. The Ollama clients avoid environment proxies and use a placeholder key required by the SDK. Synthetic tests exercise the exact local destination even with conflicting OpenAI and proxy settings. New named clients omit inherited OpenAI organization and project headers. The existing OpenAI and generic client account-header behavior remains covered by a regression test.
+
+The branch contains 20 named integrations including Ollama, with the generic client outside that count. Linux CPython 3.11.18, 3.12.16 and 3.13.5 each passed 1,795 tests with current SDKs. The 3.12 lower-bound run also passed 1,795. CPython 3.10.22 passed 1,790 with each SDK set and skipped the five optional Pillow checks. Statement coverage is 92%. Ruff and the full-package mypy check passed. All provider tests are offline. Mistral remains a vendor preview and xAI Chat Completions is legacy. Bedrock covers the documented Mantle path with bearer credentials. Policy and model availability vary by service.
+
+On the same Linux CPython 3.13.5 environment with all SDKs installed, the median fresh-process import was 68.90 ms for `33b0b2c` and 73.56 ms for this candidate over 15 runs each. The candidate imported 147 modules versus 145 on the baseline. Both imported zero vendor SDKs. Cache state and host load were uncontrolled. The reference wheel was 68,837 bytes and the first clean candidate build was 72,058 bytes. Repeat under controlled conditions and add peak-memory and offline dispatch benchmarks in 0.9.
+
+The remote default branch is still at `33b0b2c`. The connected GitHub tooling can read Git refs but cannot create annotated tag objects and refs, and Git HTTPS has no write credential in this workspace. The candidate and its annotated checkpoints are recoverable locally. The next step is to push the baseline checkpoint and feature commits with their annotated checkpoints through the repository owner's authorized Git write path. Run the feature CI matrix and dependency audit. Verify the remote main SHA and exact tag targets again before considering a fast-forward.
+
+### Historical continuation before provider expansion
 
 - Local CPython 3.13.5 passed 1,325 tests with 92% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,325. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.
 - For the exact commit, confirm [CI](https://github.com/Hosseinghorbani0/ask-ai/actions/workflows/ci.yml) on Linux and Windows, the lower-bound SDK job, the dependency audit and isolated wheel checks. Compare the branch and main trees before continuing. Resume existing work before opening another branch. Keep unreleased changes separate from the package on PyPI.
