@@ -226,6 +226,10 @@ Cerebras, NVIDIA NIM and SambaNova reuse the named chat transport and the option
 
 Cloudflare Workers AI requires a scoped token and validates the account identifier before composing the fixed HTTPS endpoint. Hugging Face Inference is a gateway with a distinct credential and routing policy. Cohere uses its documented compatibility endpoint. The feature tree has 15 named integrations after this batch. Local Linux regression suites passed 1,627 tests with both SDK sets and 92% statement coverage. Ruff and whole-package mypy passed.
 
+### Regional and stateless chat
+
+Amazon Bedrock uses the documented Mantle Chat Completions endpoint with regional configuration and bearer credentials. The Runtime and IAM-signing paths are separate concerns. xAI's stateless Chat Completions API is documented as legacy. Its adapter sends `max_completion_tokens` for the public `max_tokens` option, independent of model naming. DeepInfra replaces Perplexity in the 20-provider candidate list because the Perplexity documentation directs new Sonar work toward its Agent API. DeepInfra documents a straightforward Chat Completions and SSE contract. The feature tree has 18 named integrations and passes 1,730 tests on both SDK sets, with 92% statement coverage.
+
 ### Continuation
 
 - Local CPython 3.13.5 passed 1,325 tests with 92% statement coverage, Ruff and mypy with untyped bodies checked (29 modules plus a consumer contract). CPython 3.12.16 with the CI minimum SDK pins and Pillow also passed all 1,325. Warnings cover deprecated `safe_mode` and a Pydantic validator in the older Google SDK. SDK transport tests use controlled HTTP responses. No test establishes live service availability or billing accuracy.

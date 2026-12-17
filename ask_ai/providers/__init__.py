@@ -4,9 +4,12 @@ from .google_provider import GoogleProvider as Google
 from .groq_provider import GroqProvider as Groq
 from .named_chat_provider import (
     NVIDIA,
+    XAI,
+    Bedrock,
     Cerebras,
     Cloudflare,
     Cohere,
+    DeepInfra,
     DeepSeek,
     Fireworks,
     HuggingFace,
@@ -34,4 +37,7 @@ __all__ = [
     "Cloudflare",
     "HuggingFace",
     "Cohere",
+    "Bedrock",
+    "DeepInfra",
+    "XAI",
 ]

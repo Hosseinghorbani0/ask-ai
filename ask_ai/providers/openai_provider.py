@@ -46,6 +46,7 @@ class OpenAIProvider(BaseProvider):
     _api_key_env = "OPENAI_API_KEY"
     _sdk_extra = "openai"
     _use_openai_token_limit = True
+    _token_limit_parameter = "max_tokens"
     _request_stream_usage = True
     declared_capabilities = Capabilities(
         streaming=True,
@@ -252,11 +253,14 @@ class OpenAIProvider(BaseProvider):
 
     def _build_chat_kwargs(self, messages: list[dict[str, str]], config: AdvancedConfig, include_tools: bool = False) -> dict:
         """Build kwargs for chat.completions.create, filtering None values."""
+        limit_parameter = self._token_limit_parameter
+        if self._use_openai_token_limit and self.model.rsplit("/", 1)[-1].startswith(("gpt-5", "o1", "o3", "o4")):
+            limit_parameter = "max_completion_tokens"
         kwargs = {
             "model": self.model,
             "messages": messages,
             "temperature": config.temperature,
-            "max_tokens": config.max_tokens,
+            limit_parameter: config.max_tokens,
             "top_p": config.top_p,
             "frequency_penalty": config.frequency_penalty,
             "presence_penalty": config.presence_penalty,
@@ -267,9 +271,6 @@ class OpenAIProvider(BaseProvider):
 
         if include_tools:
             raise ValueError("Tool execution is not supported for text requests.")
-        if self._use_openai_token_limit and self.model.rsplit("/", 1)[-1].startswith(("gpt-5", "o1", "o3", "o4")):
-            kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-
         response_model = config.extra.get("response_model")
         schema = strict_json_schema(response_model) if response_model is not None else None
         if schema is not None and self.capabilities().structured_output:

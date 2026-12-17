@@ -11,13 +11,16 @@ import pytest
 
 from ask_ai import (
     NVIDIA,
+    XAI,
     Anthropic,
     AskAIConfigError,
     Azure,
+    Bedrock,
     Cerebras,
     Cloudflare,
     Cohere,
     Completed,
+    DeepInfra,
     DeepSeek,
     Fireworks,
     Google,
@@ -52,6 +55,13 @@ NAMED_CHAT = {
     ),
     HuggingFace: ("https://router.huggingface.co/v1/chat/completions", "HF_TOKEN", False),
     Cohere: ("https://api.cohere.ai/compatibility/v1/chat/completions", "COHERE_API_KEY", False),
+    Bedrock: (
+        "https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        False,
+    ),
+    DeepInfra: ("https://api.deepinfra.com/v1/openai/chat/completions", "DEEPINFRA_API_TOKEN", False),
+    XAI: ("https://api.x.ai/v1/chat/completions", "XAI_API_KEY", False),
 }
 PROVIDERS = [OpenAI, Azure, OpenRouter, OpenAICompatibleProvider, Groq, Anthropic, Google, *NAMED_CHAT]
 
@@ -63,6 +73,8 @@ def client_for(kind, **kwargs):
         kwargs.update(base_url="https://local.example.test/v1", model="fixture")
     if kind is Cloudflare:
         kwargs.setdefault("account_id", CLOUDFLARE_ACCOUNT)
+    if kind is Bedrock:
+        kwargs.setdefault("region", "us-east-1")
     if kind in NAMED_CHAT:
         # A test model beginning with an OpenAI prefix still uses max_tokens on these services.
         kwargs.setdefault("model", "synthetic/gpt-5-fixture")
@@ -247,7 +259,10 @@ def test_sdk_contract(kind, operation, wire):
     if kind in NAMED_CHAT:
         url, _, request_usage = NAMED_CHAT[kind]
         assert wire.targets == [(url, "Bearer offline-test")]
-        assert data["max_tokens"] == 20 and "max_completion_tokens" not in data
+        if kind is XAI:
+            assert data["max_completion_tokens"] == 20 and "max_tokens" not in data
+        else:
+            assert data["max_tokens"] == 20 and "max_completion_tokens" not in data
         expected = {"include_usage": True} if request_usage and "events" in operation else None
         assert data.get("stream_options") == expected
 
@@ -258,6 +273,9 @@ def test_named_chat_configuration_and_auth_failure(kind, monkeypatch, wire):
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
     if kind is Cloudflare:
         monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_ACCOUNT)
+    if kind is Bedrock:
+        monkeypatch.delenv("AWS_REGION", raising=False)
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.delenv(credential, raising=False)
     with pytest.raises(AskAIConfigError, match=credential):
         kind(model="fixture")
@@ -283,6 +301,15 @@ def test_cloudflare_rejects_bad_account_ids(account_id, monkeypatch, wire):
     monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
     with pytest.raises(AskAIConfigError, match="CLOUDFLARE_ACCOUNT_ID"):
         Cloudflare(api_key="fixture", model="fixture", account_id=account_id)
+    assert not wire.requests
+
+
+@pytest.mark.parametrize("region", [None, "", "us-east-1.example", "us-east-1/path"])
+def test_bedrock_rejects_bad_regions(region, monkeypatch, wire):
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    with pytest.raises(AskAIConfigError, match="AWS_REGION"):
+        Bedrock(api_key="fixture", model="fixture", region=region)
     assert not wire.requests
 
 

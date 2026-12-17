@@ -31,11 +31,14 @@ from .media_security import MediaPolicy, download_media
 from .observability import Observability, ResponseMetadata, Usage
 from .providers import (
     NVIDIA,
+    XAI,
     Anthropic,
     Azure,
+    Bedrock,
     Cerebras,
     Cloudflare,
     Cohere,
+    DeepInfra,
     DeepSeek,
     Fireworks,
     Google,
@@ -69,6 +72,9 @@ __all__ = [
     "Cloudflare",
     "HuggingFace",
     "Cohere",
+    "Bedrock",
+    "DeepInfra",
+    "XAI",
     # Core
     "AdvancedConfig",
     "Response",

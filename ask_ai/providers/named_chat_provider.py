@@ -108,3 +108,42 @@ class Cohere(_NamedChatProvider):
     provider_name = "Cohere"
     _base_url = "https://api.cohere.ai/compatibility/v1"
     _api_key_env = "COHERE_API_KEY"
+
+
+class Bedrock(_NamedChatProvider):
+    """Text chat and streaming with the regional Amazon Bedrock Mantle API."""
+
+    provider_name = "Amazon Bedrock"
+    _api_key_env = "AWS_BEARER_TOKEN_BEDROCK"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        *,
+        region: Optional[str] = None,
+        **kwargs,
+    ):
+        if region is None:
+            region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+        if not region or len(region) > 63 or re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region) is None:
+            raise AskAIConfigError("Set AWS_REGION, AWS_DEFAULT_REGION, or region= to a valid AWS region.")
+        self._base_url = f"https://bedrock-mantle.{region}.api.aws/v1"
+        super().__init__(api_key=api_key, model=model, **kwargs)
+
+
+class DeepInfra(_NamedChatProvider):
+    """Text chat and streaming with DeepInfra's inference API."""
+
+    provider_name = "DeepInfra"
+    _base_url = "https://api.deepinfra.com/v1/openai"
+    _api_key_env = "DEEPINFRA_API_TOKEN"
+
+
+class XAI(_NamedChatProvider):
+    """Stateless text chat and streaming with xAI's Chat Completions API."""
+
+    provider_name = "xAI"
+    _base_url = "https://api.x.ai/v1"
+    _api_key_env = "XAI_API_KEY"
+    _token_limit_parameter = "max_completion_tokens"

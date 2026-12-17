@@ -6,12 +6,15 @@ from typing import Optional, TypedDict
 
 from . import (
     NVIDIA,
+    XAI,
     Anthropic,
     AskAIError,
     Azure,
+    Bedrock,
     Cerebras,
     Cloudflare,
     Cohere,
+    DeepInfra,
     DeepSeek,
     Fireworks,
     Google,
@@ -40,6 +43,9 @@ PROVIDER_MAP = {
     "cloudflare": Cloudflare,
     "huggingface": HuggingFace,
     "cohere": Cohere,
+    "bedrock": Bedrock,
+    "deepinfra": DeepInfra,
+    "xai": XAI,
 }
 
 
@@ -72,6 +78,8 @@ def _list_providers(selected: Optional[str], as_json: bool) -> None:
             print(" " * 12 + "AZURE_OPENAI_DEPLOYMENT_NAME or --model.")
         if name == "cloudflare":
             print(" " * 12 + "Set CLOUDFLARE_ACCOUNT_ID and choose a model with --model.")
+        if name == "bedrock":
+            print(" " * 12 + "Set AWS_REGION or AWS_DEFAULT_REGION and choose a model with --model.")
 
 
 def main() -> None:
