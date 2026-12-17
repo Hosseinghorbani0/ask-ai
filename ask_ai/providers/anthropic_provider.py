@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncGenerator, Iterator
 from typing import Optional
 
+from .._dispatch import _close_warning
 from ..base import BaseProvider, Response
 from ..capabilities import Capabilities
 from ..config import AdvancedConfig
@@ -17,6 +18,33 @@ from ..structured import (
 from ._sdk import anthropic_sdk, check_structured_result, finish_reason
 
 logger = logging.getLogger("ask_ai")
+
+
+class _StreamContext:
+    """Delegate the SDK context protocol, isolating only errors raised during exit."""
+
+    def __init__(self, manager):
+        self.manager = manager
+
+    def __enter__(self):
+        return self.manager.__enter__()
+
+    def __exit__(self, *exc_info):
+        try:
+            return self.manager.__exit__(*exc_info)
+        except Exception as error:
+            _close_warning(self.manager, error)
+            return False
+
+    async def __aenter__(self):
+        return await self.manager.__aenter__()
+
+    async def __aexit__(self, *exc_info):
+        try:
+            return await self.manager.__aexit__(*exc_info)
+        except Exception as error:
+            _close_warning(self.manager, error)
+            return False
 
 
 class AnthropicProvider(BaseProvider):
@@ -144,7 +172,7 @@ class AnthropicProvider(BaseProvider):
         """Sync streaming with Anthropic."""
         try:
             kwargs = self._build_kwargs(messages, config)
-            with self.client.messages.stream(**kwargs) as stream:
+            with _StreamContext(self.client.messages.stream(**kwargs)) as stream:
                 yield from stream.text_stream
         except Exception as e:
             raise map_provider_exception(e, "Anthropic", "streaming") from e
@@ -152,7 +180,7 @@ class AnthropicProvider(BaseProvider):
     def _send_request_stream_events(self, messages, config):
         try:
             kwargs = self._build_kwargs(messages, config)
-            with self.client.messages.stream(**kwargs) as stream:
+            with _StreamContext(self.client.messages.stream(**kwargs)) as stream:
                 for index, text in enumerate(stream.text_stream):
                     yield TextDelta(text=text, index=index)
                 message = stream.get_final_message()
@@ -209,7 +237,7 @@ class AnthropicProvider(BaseProvider):
         """Async streaming with Anthropic."""
         try:
             kwargs = self._build_kwargs(messages, config)
-            async with self.async_client.messages.stream(**kwargs) as stream:
+            async with _StreamContext(self.async_client.messages.stream(**kwargs)) as stream:
                 async for text in stream.text_stream:
                     yield text
         except Exception as e:
@@ -219,7 +247,7 @@ class AnthropicProvider(BaseProvider):
         self._check_async_client_loop()
         try:
             kwargs = self._build_kwargs(messages, config)
-            async with self.async_client.messages.stream(**kwargs) as stream:
+            async with _StreamContext(self.async_client.messages.stream(**kwargs)) as stream:
                 index = 0
                 async for text in stream.text_stream:
                     yield TextDelta(text=text, index=index)

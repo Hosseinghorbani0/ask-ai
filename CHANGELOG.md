@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep explicit SDK stream cleanup failures from replacing a successful response, read error or cancellation in OpenAI-compatible, Groq and Google adapters. Close Google streams once on early exit.
+- Keep explicit SDK stream cleanup failures from replacing a successful response, read error or cancellation in OpenAI-compatible, Groq, Google and Anthropic adapters. Close Google streams once on early exit.
 - Prevent async stream cleanup from masking a custom provider's failure or cancellation and causing a replay. Reject native coroutine stream methods before creating an unawaited coroutine.
 - Return a typed stream error containing `StreamNotSupportedError` when a selected fallback lacks the requested event method. Preserve exceptions raised inside supported adapters.
 - Preserve the last reported usage snapshot in failure metadata when a typed stream ends with an error. No cost is inferred for incomplete output.
