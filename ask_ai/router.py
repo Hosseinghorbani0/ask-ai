@@ -151,7 +151,7 @@ class Router:
             try:
                 options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
                 source = provider.ask_stream(query, **options)
-                with closing(iter_before(source, deadline)) as stream:
+                with closing(iter_before(source, deadline, client=provider)) as stream:
                     for chunk in stream:
                         emitted = True
                         yield chunk
@@ -177,7 +177,7 @@ class Router:
             try:
                 options = BaseProvider._options_for_provider(provider, self._kwargs_for_attempt(call_kwargs, deadline))
                 source = open_async_stream(provider.ask_stream_async, query, **options)
-                async with aclosing(aiter_before(source, deadline)) as stream:
+                async with aclosing(aiter_before(source, deadline, client=provider)) as stream:
                     async for chunk in stream:
                         emitted = True
                         yield chunk

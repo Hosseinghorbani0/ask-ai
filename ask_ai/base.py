@@ -643,7 +643,7 @@ class BaseProvider:
                     with fallback_client(p) as client:
                         options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
                         source = client.ask_stream(query, **options)
-                        with closing(iter_before(source, fallback_deadline)) as stream:
+                        with closing(iter_before(source, fallback_deadline, client=client)) as stream:
                             for chunk in stream:
                                 emitted = True
                                 yield chunk
@@ -696,7 +696,7 @@ class BaseProvider:
                                 "Typed stream fallback requires a provider with ask_stream_events()."
                             )
                         source = stream_events(query, **options)
-                        with closing(iter_before(source, fallback_deadline)) as stream:
+                        with closing(iter_before(source, fallback_deadline, client=client)) as stream:
                             for event in stream:
                                 if isinstance(event, Error):
                                     if not emitted and event.emitted_chunks == 0:
@@ -820,7 +820,7 @@ class BaseProvider:
                     async with async_fallback_client(p) as client:
                         options = self._fallback_options(fallback_options, fallback_deadline, retry, client)
                         source = open_async_stream(client.ask_stream_async, query, **options)
-                        async with aclosing(aiter_before(source, fallback_deadline)) as stream:
+                        async with aclosing(aiter_before(source, fallback_deadline, client=client)) as stream:
                             async for chunk in stream:
                                 emitted = True
                                 yield chunk
@@ -877,7 +877,7 @@ class BaseProvider:
                                 "Typed stream fallback requires a provider with ask_stream_events_async()."
                             )
                         source = open_async_stream(stream_events, query, **options)
-                        async with aclosing(aiter_before(source, fallback_deadline)) as stream:
+                        async with aclosing(aiter_before(source, fallback_deadline, client=client)) as stream:
                             async for event in stream:
                                 if isinstance(event, Error):
                                     if not emitted and event.emitted_chunks == 0:
@@ -1166,7 +1166,7 @@ class BaseProvider:
                 if config is not None:
                     self._apply_deadline(config, deadline)
                     self._charge_attempt(config, deadline, attempts)
-                with closing(iter_before(iterator_factory(), deadline)) as stream:
+                with closing(iter_before(iterator_factory(), deadline, client=self)) as stream:
                     for item in stream:
                         emitted = True
                         yield item
@@ -1212,7 +1212,7 @@ class BaseProvider:
                 if config is not None:
                     self._apply_deadline(config, deadline)
                     self._charge_attempt(config, deadline, attempts)
-                async with aclosing(aiter_before(iterator_factory(), deadline)) as stream:
+                async with aclosing(aiter_before(iterator_factory(), deadline, client=self)) as stream:
                     async for item in stream:
                         emitted = True
                         yield item
@@ -1374,7 +1374,8 @@ class BaseProvider:
             for index, chunk in enumerate(iterator):
                 yield TextDelta(text=chunk, index=index)
         finally:
-            safe_close(iterator)
+            if iterator is not self:
+                safe_close(iterator)
 
     async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         """Async streaming — subclasses should override for native async."""
@@ -1419,7 +1420,8 @@ class BaseProvider:
                 # Ordinary close failures cannot authorize a retry. Forward
                 # cancellation across the thread boundary so the reader wakes.
                 try:
-                    safe_close(iterator)
+                    if iterator is not self:
+                        safe_close(iterator)
                 except asyncio.CancelledError as cancelled:
                     failure = cancelled
                 if not stop.is_set():
@@ -1447,11 +1449,20 @@ class BaseProvider:
     ) -> AsyncIterator[Any]:
         index = 0
         source = open_async_stream(self._send_request_stream_async, messages, config)
+        iterator = None
         try:
-            async for chunk in source:
+            iterator = aiter(source)
+            while True:
+                try:
+                    chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
                 yield TextDelta(text=chunk, index=index)
                 index += 1
         finally:
-            # Own the original stream, never an invalid coroutine returned by a factory.
+            # A wrapper may delegate close. Only use its iterator if it lacks cleanup.
             if isinstance(source, AsyncIterable):
-                await safe_aclose(source)
+                await safe_aclose(
+                    None if source is self else source,
+                    fallback=None if iterator is self else iterator,
+                )

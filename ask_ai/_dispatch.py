@@ -75,13 +75,17 @@ async def await_before(start: Callable[[], Awaitable[_T]], deadline: Optional[fl
     return result
 
 
-async def close_async_resource(resource: Any) -> None:
-    """SDK streams expose either aclose() or an awaitable close()."""
-    close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
-    if callable(close):
-        result = close()
-        if hasattr(result, "__await__"):
-            await result
+async def close_async_resource(resource: Any) -> bool:
+    """Return whether the resource supplied a callable cleanup method."""
+    close = getattr(resource, "aclose", None)
+    if not callable(close):
+        close = getattr(resource, "close", None)
+    if not callable(close):
+        return False
+    result = close()
+    if hasattr(result, "__await__"):
+        await result
+    return True
 
 
 def safe_close(resource: Any) -> None:
@@ -93,14 +97,20 @@ def safe_close(resource: Any) -> None:
         _close_warning(resource, exc)
 
 
-async def safe_aclose(resource: Any) -> None:
+async def safe_aclose(resource: Any, *, fallback: Any = None) -> None:
     try:
-        await close_async_resource(resource)
+        if await close_async_resource(resource):
+            return
+        if fallback is not None and fallback is not resource:
+            resource = fallback
+            await close_async_resource(resource)
     except Exception as exc:
         _close_warning(resource, exc)
 
 
-def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Generator[_T, None, None]:
+def iter_before(
+    stream: Iterable[_T], deadline: Optional[float], *, client: object
+) -> Generator[_T, None, None]:
     iterator = iter(stream)
     try:
         while True:
@@ -113,7 +123,8 @@ def iter_before(stream: Iterable[_T], deadline: Optional[float]) -> Generator[_T
             check_deadline(deadline)
             yield item
     finally:
-        safe_close(iterator)
+        if iterator is not client:
+            safe_close(iterator)
 
 
 def open_async_stream(factory: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
@@ -130,7 +141,9 @@ def open_async_stream(factory: Callable[..., _T], /, *args: Any, **kwargs: Any) 
     return factory(*args, **kwargs)
 
 
-async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> AsyncGenerator[_T, None]:
+async def aiter_before(
+    stream: AsyncIterable[_T], deadline: Optional[float], *, client: object
+) -> AsyncGenerator[_T, None]:
     iterator = aiter(stream)
     try:
         while True:
@@ -141,7 +154,9 @@ async def aiter_before(stream: AsyncIterable[_T], deadline: Optional[float]) -> 
                 return
             yield item
     finally:
-        await safe_aclose(iterator)
+        # The caller or fallback context owns the client, even if it is its own iterator.
+        if iterator is not client:
+            await safe_aclose(iterator)
 
 
 def _close_warning(client: Any, exc: Exception) -> None:
