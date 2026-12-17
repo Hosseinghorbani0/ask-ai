@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Avoid reopening single-pass streams in the default sync event adapter and after Google prefetch. Close the Google response if async iterator acquisition fails.
 - Keep borrowed providers open when they are their own stream iterators. Close separate async iterators in the default event adapter when the wrapper has no cleanup method.
 - Close sync-only custom streams in the default event adapter. Preserve cancellation and prevent cleanup errors from replaying a generation through the async worker, including in sessions.
 - Keep explicit SDK stream cleanup failures from replacing a successful response, read error or cancellation in OpenAI-compatible, Groq, Google and Anthropic adapters. Close Google streams once on early exit.

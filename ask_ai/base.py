@@ -1369,13 +1369,11 @@ class BaseProvider:
         raise StreamNotSupportedError(f"{self.__class__.__name__} does not support streaming.")
 
     def _send_request_stream_events(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[Any]:
-        iterator = iter(self._send_request_stream(messages, config))
-        try:
-            for index, chunk in enumerate(iterator):
+        source = self._send_request_stream(messages, config)
+        # The outer retry loop owns the deadline. Acquire and close this source once.
+        with closing(iter_before(source, None, client=self)) as stream:
+            for index, chunk in enumerate(stream):
                 yield TextDelta(text=chunk, index=index)
-        finally:
-            if iterator is not self:
-                safe_close(iterator)
 
     async def _send_request_stream_async(self, messages: list[dict[str, str]], config: AdvancedConfig) -> AsyncGenerator[str, None]:
         """Async streaming — subclasses should override for native async."""

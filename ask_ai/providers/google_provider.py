@@ -3,7 +3,6 @@ import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import AsyncExitStack, ExitStack, aclosing, closing
 from contextvars import ContextVar
-from itertools import chain
 from typing import TYPE_CHECKING, Optional, Union
 
 from .._dispatch import safe_aclose, safe_close
@@ -231,9 +230,16 @@ class GoogleProvider(BaseProvider):
                 first = next(iterator, None)
             finally:
                 _sync_pending_stream.reset(token)
-            if first is not None:
-                # Only ExitStack should close the iterator, even on GeneratorExit.
-                yield from chain((first,), iterator)
+            if first is None:
+                return
+            yield first
+            # Continue the acquired cursor without calling iter() or delegating close.
+            while True:
+                try:
+                    chunk = next(iterator)
+                except StopIteration:
+                    return
+                yield chunk
 
     def _send_request_stream(self, messages: list[dict[str, str]], config: AdvancedConfig) -> Iterator[str]:
         try:
@@ -319,18 +325,27 @@ class GoogleProvider(BaseProvider):
                 if inspect.isawaitable(chunks):
                     chunks = await chunks
                 owns_close = callable(getattr(chunks, "aclose", None))
-                if owns_close:
-                    stack.push_async_callback(safe_aclose, chunks)
-                iterator = aiter(chunks)
-                if not owns_close:
-                    stack.push_async_callback(safe_aclose, iterator)
+                iterator = None
+                try:
+                    iterator = aiter(chunks)
+                finally:
+                    # The SDK response belongs to this request even if aiter fails.
+                    if owns_close or iterator is None:
+                        stack.push_async_callback(safe_aclose, chunks)
+                    else:
+                        stack.push_async_callback(safe_aclose, iterator, fallback=chunks)
                 first = await anext(iterator, None)
             finally:
                 _pending_stream.reset(token)
-            if first is not None:
-                yield first
-                async for chunk in iterator:
-                    yield chunk
+            if first is None:
+                return
+            yield first
+            while True:
+                try:
+                    chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+                yield chunk
 
     async def _send_request_stream_async(self, messages, config) -> AsyncGenerator[str, None]:
         self._check_async_client_loop()
